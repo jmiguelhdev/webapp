@@ -40,6 +40,8 @@
 
   /* Motion & Layout Tokens */
   --sidebar-width: 256px;
+  --header-height: 68px;
+  --target-size: 24px;
   --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-out-quart: cubic-bezier(0.165, 0.84, 0.44, 1);
   --duration-fast: 160ms;
@@ -99,22 +101,64 @@ body.sidebar-collapsed {
 
 * { margin: 0; padding: 0; box-sizing: border-box; }
 
+@media (pointer: coarse) {
+  :root {
+    --target-size: 44px;
+  }
+}
+
+html {
+  scroll-padding-top: calc(var(--header-height) + env(safe-area-inset-top, 0px) + 8px);
+  scroll-padding-bottom: max(1rem, env(safe-area-inset-bottom, 0px));
+}
+
 body {
   font-family: 'Inter', 'Roboto', system-ui, -apple-system, sans-serif;
   background-color: var(--bg-main);
   color: var(--text-main);
   color-scheme: light;
   display: grid;
-  grid-template-columns: var(--sidebar-width) 1fr;
-  grid-template-rows: 68px 1fr;
+  grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+  grid-template-rows: auto 1fr;
   grid-template-areas: "header header" "sidebar main";
-  min-height: 100vh;
+  min-block-size: 100vh;
+  min-block-size: 100dvh;
+  overflow-wrap: break-word;
   transition:
     background-color 0.3s ease,
     color 0.25s ease,
     grid-template-columns 0.3s var(--ease-spring);
-  overflow-x: hidden;
   -webkit-font-smoothing: antialiased;
+}
+
+img, video {
+  max-inline-size: 100%;
+  block-size: auto;
+}
+
+h1, h2, h3 {
+  text-wrap: balance;
+}
+
+p {
+  text-wrap: pretty;
+}
+
+:where(button, select, textarea, input:not([type="checkbox"], [type="radio"]), [role="button"]) {
+  min-block-size: var(--target-size);
+}
+
+@media (pointer: coarse) {
+  :where(label:has(input[type="checkbox"], input[type="radio"])) {
+    min-block-size: var(--target-size);
+    display: inline-flex;
+    align-items: center;
+  }
+
+  /* Prevent iOS Safari auto-zoom on form controls */
+  input, select, textarea {
+    font-size: max(16px, 1rem);
+  }
 }
 
 /* Modo Público (No Autenticado) */

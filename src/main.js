@@ -455,10 +455,8 @@ window.addEventListener('app:sync-completed', (e) => {
     consumptionPresenter.loadFaenas(SHARED_DATA_SOURCE_UID, true);
   } else if (activeView === 'dashboard') {
     console.log("[SyncEvent] Auto-refreshing Dashboard UI (silent)...");
-    // Invalidate dashboard cache so fresh data is loaded from local DB
-    travelPresenter.stockItemsCache = null;
-    travelPresenter.clientsCache = null;
-    travelPresenter.categoryPricesCache = null;
+    // Invalidate dashboard cache (stock, history, clients, prices) so fresh data is loaded from local DB
+    travelPresenter.invalidateDashboardCache();
     travelPresenter.showDashboard();
   } else if (activeView === 'clients') {
     console.log("[SyncEvent] Auto-refreshing Clients UI (silent)...");

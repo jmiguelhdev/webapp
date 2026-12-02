@@ -10,6 +10,16 @@ import { el } from '../../../frameworks/utils/dom.js';
 import { renderTimeFilterUI } from '../components/Filters.js';
 import { MarketService } from '../../../adapters/api/MarketService.js';
 import { exportTravelBreakdownExcel } from '../reports/ReportService.js';
+import {
+  createTitularPopoverControl,
+  createActiveTitularesBar,
+  createSalidasAnalyticsSection,
+  escapeHtml
+} from '../components/DashboardSalidasSection.js';
+import {
+  toLocalDateKey,
+  normalizeTitularName
+} from '../../../domain/usecases/CalculateFaenaDispatchAnalytics.js';
 import Chart from 'chart.js/auto';
 
 /**
@@ -18,6 +28,12 @@ import Chart from 'chart.js/auto';
  * @type {Object<string, Chart>}
  */
 let chartInstances = {};
+
+/**
+ * AbortController para limpiar listeners globales entre re-renders del Dashboard.
+ * @type {AbortController|null}
+ */
+let dashboardAbortController = null;
 
 /**
  * Renders a standardized, high-fidelity analytics scorecard with custom metric indicators.
@@ -47,14 +63,32 @@ export function renderDashboard(container, options) {
     onCategoryToggle, onCommissionToggle,
     categoryStats,
     stockTotals = { kg: 0, count: 0, byCategory: {} },
+    globalStockTotals = null,
     historyItems = [], clients = [], dashHistoryFilters = {},
     onDashHistoryFilter,
-    categoryPrices = {}
+    categoryPrices = {},
+    titularOptions = [],
+    selectedTitulares = [],
+    onTitularToggle,
+    onTitularesChange,
+    dispatchAnalytics = null,
+    dashAnalyticsFilters = {},
+    onDashAnalyticsFilter
   } = options;
 
   try {
-    container.innerHTML = '';
+    if (dashboardAbortController) {
+      dashboardAbortController.abort();
+    }
+    dashboardAbortController = new AbortController();
+    const { signal } = dashboardAbortController;
+
+    container.replaceChildren();
     const wrapper = el('div', { classes: ['dashboard-wrapper'] });
+
+    const activeTitularesList = Array.isArray(selectedTitulares) ? selectedTitulares : [];
+    const isTitularFiltered = activeTitularesList.length > 0;
+    const baseGlobalStock = globalStockTotals || stockTotals;
 
     // --- 0. Title Card Panel ---
     const header = el('div', { 
@@ -63,28 +97,53 @@ export function renderDashboard(container, options) {
     });
     header.innerHTML = `
       <h2 style="margin: 0; font-size: 1.5rem; font-weight: 800; color: var(--text-main);">📊 Dashboard de Inteligencia</h2>
-      <p style="margin: 0.35rem 0 0 0; color: var(--text-muted); font-size: 0.85rem; font-weight: 500;">Análisis gerencial y control en tiempo real de tendencias, rendimientos y stock.</p>
+      <p style="margin: 0.35rem 0 0 0; color: var(--text-muted); font-size: 0.85rem; font-weight: 500;">Análisis gerencial y control en tiempo real de tendencias, rendimientos, stock y salidas de medias reses.</p>
     `;
     wrapper.appendChild(header);
 
-    // --- 1. Stock Status Grid Card ---
+    // --- 1. Stock Status Grid Card (with Multi-Select Titular Filter) ---
     const stockSection = el('div', { 
       classes: ['glass-card'], 
       style: 'margin-bottom: 2rem; padding: 1.75rem 2rem; border-radius: 22px;' 
     });
     
+    const stockHeaderRow = el('div', { 
+      style: 'display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; margin-bottom: 1.25rem;' 
+    });
     const stockTitle = el('div', { 
-      style: 'display: flex; align-items: center; gap: 0.75rem; margin-bottom: 1.5rem;' 
+      style: 'display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap;' 
     });
     stockTitle.innerHTML = `
       <span style="font-size: 1.4rem;">🥩</span>
-      <h3 style="margin: 0; font-size: 1.15rem; font-weight: 750; color: var(--text-main);">Stock Actual de Medias Reses</h3>
+      <div>
+        <h3 style="margin: 0; font-size: 1.15rem; font-weight: 750; color: var(--text-main);">Stock Actual de Medias Reses</h3>
+        <div style="font-size: 0.78rem; color: var(--text-muted); margin-top: 0.15rem;">
+          ${isTitularFiltered
+            ? `Filtrado por ${activeTitularesList.length === 1 ? escapeHtml(activeTitularesList[0]) : `${activeTitularesList.length} titulares`} · aplica también a Salidas`
+            : 'Todas las medias reses disponibles en cámaras frigoríficas'}
+        </div>
+      </div>
     `;
-    stockSection.appendChild(stockTitle);
+    const stockTitularControl = createTitularPopoverControl({
+      idPrefix: 'dash-titular-stock',
+      variant: 'stock',
+      titularOptions,
+      selectedTitulares: activeTitularesList,
+      onTitularToggle,
+      onTitularesChange,
+      abortSignal: signal
+    });
+    stockHeaderRow.append(stockTitle, stockTitularControl);
+    stockSection.appendChild(stockHeaderRow);
+
+    const activeTitularChipsBar = createActiveTitularesBar(activeTitularesList, onTitularToggle, onTitularesChange);
+    if (activeTitularChipsBar) {
+      stockSection.appendChild(activeTitularChipsBar);
+    }
 
     const stockChipsGrid = el('div', { 
       classes: ['stock-chips-grid'],
-      style: 'display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 1.15rem;' 
+      style: 'display: grid; grid-template-columns: repeat(auto-fill, minmax(min(155px, 100%), 1fr)); gap: 1rem;' 
     });
 
     // Total kilograms hang card
@@ -95,7 +154,7 @@ export function renderDashboard(container, options) {
     totalHangCard.innerHTML = `
       <div style="color: var(--text-muted); font-size: 0.75rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px;">TOTAL COLGADO</div>
       <div style="font-size: 1.35rem; font-weight: 800; color: var(--text-main); margin: 0.35rem 0;">${stockTotals.kg.toLocaleString(undefined, {maximumFractionDigits: 1})} kg</div>
-      <div style="color: var(--text-muted); font-size: 0.7rem; font-weight: 500;">Peso total en cámaras</div>
+      <div style="color: var(--text-muted); font-size: 0.7rem; font-weight: 500;">${isTitularFiltered ? `de ${baseGlobalStock.kg.toLocaleString(undefined, {maximumFractionDigits: 1})} kg totales` : 'Peso total en cámaras'}</div>
     `;
     stockChipsGrid.appendChild(totalHangCard);
 
@@ -107,7 +166,7 @@ export function renderDashboard(container, options) {
     totalPiecesCard.innerHTML = `
       <div style="color: #34d399; font-size: 0.75rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px;">TOTAL PIEZAS</div>
       <div style="font-size: 1.35rem; font-weight: 800; color: #34d399; margin: 0.35rem 0;">${stockTotals.count}</div>
-      <div style="color: var(--text-muted); font-size: 0.7rem; font-weight: 500;">Medias reses colgadas</div>
+      <div style="color: var(--text-muted); font-size: 0.7rem; font-weight: 500;">${isTitularFiltered ? `de ${baseGlobalStock.count} piezas totales` : 'Medias reses colgadas'}</div>
     `;
     stockChipsGrid.appendChild(totalPiecesCard);
 
@@ -118,7 +177,7 @@ export function renderDashboard(container, options) {
         style: 'padding: 1.15rem 1.25rem; border-radius: 16px;'
       });
       catCard.innerHTML = `
-        <div style="color: var(--text-muted); font-size: 0.75rem; font-weight: 750; text-transform: uppercase; letter-spacing: 0.5px;">${cat}</div>
+        <div style="color: var(--text-muted); font-size: 0.75rem; font-weight: 750; text-transform: uppercase; letter-spacing: 0.5px;">${escapeHtml(cat)}</div>
         <div style="font-size: 1.35rem; font-weight: 800; color: var(--text-main); margin: 0.35rem 0;">${val.kg.toLocaleString(undefined, {maximumFractionDigits: 1})} kg</div>
         <div style="color: var(--primary); font-size: 0.72rem; font-weight: 600;">${val.count} piezas colgadas</div>
       `;
@@ -127,6 +186,16 @@ export function renderDashboard(container, options) {
 
     stockSection.appendChild(stockChipsGrid);
     wrapper.appendChild(stockSection);
+
+    // --- 1.5. Estadísticas de Salidas de Medias Reses (Weekday, Destination/Client, Category, Titular, Tropa) ---
+    const salidasSection = createSalidasAnalyticsSection({
+      dispatchAnalytics,
+      dashAnalyticsFilters,
+      selectedTitulares: activeTitularesList,
+      onDashAnalyticsFilter,
+      onTitularToggle
+    });
+    wrapper.appendChild(salidasSection.sectionEl);
 
     // --- 2. Interactive Filter Board (Multi-Select Support) ---
     const filtersArea = el('div', { 
@@ -146,7 +215,7 @@ export function renderDashboard(container, options) {
       <!-- Input de búsqueda universal -->
       <div style="
         flex: 1.5; 
-        min-width: 250px;
+        min-width: min(240px, 100%);
         display: flex; 
         align-items: center; 
         gap: 0.65rem; 
@@ -185,7 +254,7 @@ export function renderDashboard(container, options) {
       </div>
 
       <!-- Multi-Select Comisionistas -->
-      <div style="position: relative; flex: 1; min-width: 210px;" id="dash-agent-multi-container">
+      <div style="position: relative; flex: 1; min-width: min(210px, 100%);" id="dash-agent-multi-container">
         <button type="button" id="dash-agents-btn" style="
           width: 100%;
           background: var(--bg-main);
@@ -208,14 +277,15 @@ export function renderDashboard(container, options) {
           <span style="font-size: 0.75rem; opacity: 0.7;">▼</span>
         </button>
 
-        <div id="dash-agents-dropdown" style="
+        <div id="dash-agents-dropdown" class="dash-legacy-dropdown" style="
           display: none;
           position: absolute;
           top: calc(100% + 6px);
           left: 0;
           width: 100%;
-          min-width: 260px;
-          background: #1e1e24;
+          min-width: min(260px, 100%);
+          max-width: min(340px, 90dvw);
+          background: var(--modal-bg, #1e1e24);
           border: 1px solid var(--border);
           border-radius: 14px;
           box-shadow: 0 12px 30px rgba(0,0,0,0.5);
@@ -243,7 +313,7 @@ export function renderDashboard(container, options) {
       </div>
 
       <!-- Multi-Select Productores -->
-      <div style="position: relative; flex: 1.2; min-width: 230px;" id="dash-producer-multi-container">
+      <div style="position: relative; flex: 1.2; min-width: min(220px, 100%);" id="dash-producer-multi-container">
         <button type="button" id="dash-producers-btn" style="
           width: 100%;
           background: var(--bg-main);
@@ -266,14 +336,15 @@ export function renderDashboard(container, options) {
           <span style="font-size: 0.75rem; opacity: 0.7;">▼</span>
         </button>
 
-        <div id="dash-producers-dropdown" style="
+        <div id="dash-producers-dropdown" class="dash-legacy-dropdown" style="
           display: none;
           position: absolute;
           top: calc(100% + 6px);
           left: 0;
           width: 100%;
-          min-width: 280px;
-          background: #1e1e24;
+          min-width: min(280px, 100%);
+          max-width: min(340px, 90dvw);
+          background: var(--modal-bg, #1e1e24);
           border: 1px solid var(--border);
           border-radius: 14px;
           box-shadow: 0 12px 30px rgba(0,0,0,0.5);
@@ -303,6 +374,21 @@ export function renderDashboard(container, options) {
         </div>
       </div>
     `;
+    // Multi-Select Titulares (synchronized with Stock & Salidas)
+    const boardTitularWrap = el('div', { style: 'flex: 1; min-width: min(215px, 100%);' });
+    boardTitularWrap.appendChild(
+      createTitularPopoverControl({
+        idPrefix: 'dash-titular-board',
+        variant: 'board',
+        titularOptions,
+        selectedTitulares: activeTitularesList,
+        onTitularToggle,
+        onTitularesChange,
+        abortSignal: signal
+      })
+    );
+    rowTop.appendChild(boardTitularWrap);
+
     filtersArea.appendChild(rowTop);
 
     // Toggle Dropdown logic
@@ -330,7 +416,7 @@ export function renderDashboard(container, options) {
         if (agentsDropdown) agentsDropdown.style.display = 'none';
         if (producersDropdown) producersDropdown.style.display = 'none';
       }
-    });
+    }, { signal });
 
     // Checkboxes event handlers
     rowTop.querySelectorAll('.dash-agent-cb').forEach(cb => {
@@ -441,6 +527,9 @@ export function renderDashboard(container, options) {
 
     // Fila C: Barra de Filtros Activos
     const activePills = [];
+    activeTitularesList.forEach(tit => {
+      activePills.push({ label: `🏷️ Titular: ${tit}`, onRemove: () => onTitularToggle && onTitularToggle(tit) });
+    });
     activeAgentsList.forEach(ag => {
       activePills.push({ label: `👤 Comisionista: ${ag}`, onRemove: () => options.onAgentToggle && options.onAgentToggle(ag) });
     });
@@ -476,7 +565,7 @@ export function renderDashboard(container, options) {
               cursor: pointer;
               transition: all 0.2s;
             ">
-              <span>${p.label}</span>
+              <span>${escapeHtml(p.label)}</span>
               <span style="opacity: 0.7; font-weight: bold;">✕</span>
             </button>
           `).join('')}
@@ -500,6 +589,7 @@ export function renderDashboard(container, options) {
       const clearAllBtn = activeBar.querySelector('#btn-clear-dash-filters');
       if (clearAllBtn) {
         clearAllBtn.onclick = () => {
+          if (onTitularesChange) onTitularesChange([]);
           if (options.onAgentsChange) options.onAgentsChange([]);
           if (options.onProducersChange) options.onProducersChange([]);
           if (options.onSearch) options.onSearch('');
@@ -515,7 +605,7 @@ export function renderDashboard(container, options) {
       const labelSuffix = selectedCategories.length === 0 ? 'Totales' : selectedCategories.join(', ');
       const statsGrid = el('div', { 
         classes: ['stats-grid'], 
-        style: 'margin-bottom: 2rem; display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 1.25rem;' 
+        style: 'margin-bottom: 2rem; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(185px, 100%), 1fr)); gap: 1rem;' 
       });
 
       // 1. Avg Price Card
@@ -931,9 +1021,9 @@ export function renderDashboard(container, options) {
           </p>
         </div>
 
-        <div style="display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap;">
+        <div style="display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; max-width: 100%;">
           <!-- Quick Search Filter -->
-          <div style="position: relative;">
+          <div style="position: relative; flex: 1; min-width: min(220px, 100%);">
             <input 
               type="text" 
               id="comp-search-input" 
@@ -946,7 +1036,8 @@ export function renderDashboard(container, options) {
                 border-radius: 10px; 
                 font-size: 0.82rem; 
                 outline: none; 
-                min-width: 230px;
+                width: 100%;
+                min-width: 0;
                 transition: border-color 0.2s;
               "
               onfocus="this.style.borderColor='#8b5cf6'" 
@@ -957,11 +1048,13 @@ export function renderDashboard(container, options) {
           <!-- Segmented Tab Switcher -->
           <div class="comparison-tabs-container" style="
             display: flex; 
+            flex-wrap: wrap;
             background: var(--surface-subtle); 
             padding: 0.25rem; 
             border-radius: 12px; 
             border: 1px solid var(--border);
             gap: 0.25rem;
+            max-width: 100%;
           ">
             <button type="button" id="tab-comp-agents" class="comp-tab-btn active" style="
               background: #8b5cf6;
@@ -2137,13 +2230,14 @@ export function renderDashboard(container, options) {
     });
     
     const dispatchHeader = el('div', { 
-      style: 'padding: 1.5rem 2rem; display: flex; align-items: center; justify-content: space-between; cursor: pointer; border-bottom: 1px solid var(--border); transition: background 0.25s ease;',
+      style: 'padding: 1.5rem 2rem; display: flex; align-items: center; justify-content: space-between; cursor: pointer; border-bottom: 1px solid var(--border); transition: background 0.25s ease; flex-wrap: wrap; gap: 0.75rem;',
       classes: ['dispatch-accordion-header']
     });
     dispatchHeader.innerHTML = `
-      <div style="display: flex; align-items: center; gap: 0.85rem;">
+      <div style="display: flex; align-items: center; gap: 0.85rem; flex-wrap: wrap;">
         <span style="font-size: 1.4rem;">🚚</span>
-        <h3 style="margin: 0; font-size: 1.15rem; font-weight: 750; color: var(--text-main);">Salidas y Despachos de Hacienda</h3>
+        <h3 style="margin: 0; font-size: 1.15rem; font-weight: 750; color: var(--text-main);">Detalle de Salidas y Despachos por Pieza</h3>
+        ${isTitularFiltered ? `<span style="background: rgba(245, 158, 11, 0.14); color: #f59e0b; border: 1px solid rgba(245, 158, 11, 0.3); padding: 0.2rem 0.55rem; border-radius: 999px; font-size: 0.72rem; font-weight: 700;">🏷️ ${activeTitularesList.length === 1 ? escapeHtml(activeTitularesList[0]) : `${activeTitularesList.length} titulares`}</span>` : ''}
       </div>
       <div style="display: flex; align-items: center; gap: 1.25rem;">
         <span id="dispatch-count-badge" style="background: rgba(132, 29, 29, 0.08); color: var(--primary); border: 1px solid rgba(132, 29, 29, 0.2); padding: 0.35rem 0.85rem; border-radius: 10px; font-size: 0.78rem; font-weight: 700; letter-spacing: 0.5px;">...</span>
@@ -2167,22 +2261,29 @@ export function renderDashboard(container, options) {
       style: 'display: flex; gap: 1.25rem; margin-bottom: 1.75rem; flex-wrap: wrap; align-items: flex-end;' 
     });
     
-    const dateFilter = el('div', { style: 'flex: 1; min-width: 180px; display: flex; flex-direction: column; gap: 0.4rem;' });
+    const dateFilter = el('div', { style: 'flex: 1; min-width: 210px; display: flex; flex-direction: column; gap: 0.4rem;' });
     dateFilter.innerHTML = `
       <label style="font-size: 0.78rem; font-weight: 650; color: var(--text-muted); text-transform: uppercase;">📅 Fecha Despacho</label>
-      <input type="date" class="form-input" style="width: 100%; padding: 0.55rem 0.85rem; border-radius: 10px; border: 1px solid var(--border); background: var(--bg-main); color: var(--text-main); font-weight: 600;" value="${dashHistoryFilters.date || ''}">
+      <div style="display: flex; gap: 0.45rem; align-items: center;">
+        <input type="date" class="form-input" style="flex: 1; padding: 0.55rem 0.85rem; border-radius: 10px; border: 1px solid var(--border); background: var(--bg-main); color: var(--text-main); font-weight: 600;" value="${escapeHtml(dashHistoryFilters.date || '')}">
+        ${dashHistoryFilters.date ? `<button type="button" id="btn-clear-dispatch-date" class="btn-outline" style="padding: 0.5rem 0.75rem; border-radius: 10px; font-size: 0.76rem; white-space: nowrap;">Todas</button>` : ''}
+      </div>
     `;
-    dateFilter.querySelector('input').onchange = (e) => onDashHistoryFilter('date', e.target.value);
+    dateFilter.querySelector('input').onchange = (e) => onDashHistoryFilter && onDashHistoryFilter('date', e.target.value);
+    const clearDispatchDateBtn = dateFilter.querySelector('#btn-clear-dispatch-date');
+    if (clearDispatchDateBtn) {
+      clearDispatchDateBtn.onclick = () => onDashHistoryFilter && onDashHistoryFilter('date', '');
+    }
     
     const destFilter = el('div', { style: 'flex: 2; min-width: 240px; display: flex; flex-direction: column; gap: 0.4rem;' });
     destFilter.innerHTML = `
       <label style="font-size: 0.78rem; font-weight: 650; color: var(--text-muted); text-transform: uppercase;">🏢 Cliente Destinatario</label>
       <select class="form-input" style="width: 100%; padding: 0.55rem 0.85rem; border-radius: 10px; border: 1px solid var(--border); background: var(--bg-main); color: var(--text-main); font-weight: 600;">
         <option value="">Todos los destinos</option>
-        ${clients.map(c => `<option value="${c.name}" ${dashHistoryFilters.destination === c.name ? 'selected' : ''}>${c.name}</option>`).join('')}
+        ${clients.map(c => `<option value="${escapeHtml(c.name)}" ${dashHistoryFilters.destination === c.name ? 'selected' : ''}>${escapeHtml(c.name)}</option>`).join('')}
       </select>
     `;
-    destFilter.querySelector('select').onchange = (e) => onDashHistoryFilter('destination', e.target.value);
+    destFilter.querySelector('select').onchange = (e) => onDashHistoryFilter && onDashHistoryFilter('destination', e.target.value);
     
     dFilters.appendChild(dateFilter);
     dFilters.appendChild(destFilter);
@@ -2190,9 +2291,10 @@ export function renderDashboard(container, options) {
 
     const filteredHistory = historyItems.filter(item => {
       if (!item.dispatchDate) return false;
-      const dateStr = new Date(item.dispatchDate).toISOString().split('T')[0];
+      const dateStr = toLocalDateKey(item.dispatchDate);
+      if (!dateStr) return false;
       const dateMatch = !dashHistoryFilters.date || dateStr === dashHistoryFilters.date;
-      const destMatch = !dashHistoryFilters.destination || (item.destination || '').includes(dashHistoryFilters.destination);
+      const destMatch = !dashHistoryFilters.destination || (item.destination || '').toLowerCase().includes(dashHistoryFilters.destination.toLowerCase());
       return dateMatch && destMatch;
     });
     dispatchHeader.querySelector('#dispatch-count-badge').textContent = `${filteredHistory.length} piezas`;
@@ -2200,32 +2302,35 @@ export function renderDashboard(container, options) {
     if (filteredHistory.length === 0) {
       dispatchContent.appendChild(el('div', { 
         style: 'padding: 2.5rem; text-align: center; color: var(--text-muted); background: rgba(255,255,255,0.01); border-radius: 14px; border: 1px dashed var(--border); font-size: 0.82rem; font-weight: 600;', 
-        text: 'No se encontraron despachos registrados para esta fecha o destino.' 
+        text: 'No se encontraron despachos registrados para esta fecha, titular o destino.' 
       }));
     } else {
       const listTable = el('div', { 
-        classes: ['table-responsive'], 
-        style: 'background: rgba(0,0,0,0.12); border-radius: 16px; border: 1px solid var(--border); overflow-x: auto; margin-bottom: 1.5rem;' 
+        classes: ['salidas-table-wrapper'], 
+        attrs: { tabindex: '0', role: 'region', 'aria-label': 'Detalle de piezas despachadas' },
+        style: 'margin-bottom: 1.5rem;' 
       });
-      const table = el('table', { style: 'width: 100%; border-collapse: collapse; font-size: 0.85rem; min-width: 500px;' });
+      const table = el('table', { classes: ['salidas-responsive-table'] });
       table.innerHTML = `
         <thead>
-          <tr style="border-bottom: 2px solid var(--border); text-align: left; color: var(--text-muted); font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px;">
-            <th style="padding: 0.85rem 1.15rem;">Garrón #</th>
-            <th style="padding: 0.85rem 1.15rem;">Categoría</th>
-            <th style="padding: 0.85rem 1.15rem; text-align: right;">Kilos Despachados</th>
-            <th style="padding: 0.85rem 1.15rem; text-align: left;">Destino</th>
-            <th style="padding: 0.85rem 1.15rem; text-align: center;">Hora Despacho</th>
+          <tr>
+            <th>Garrón #</th>
+            <th>Categoría</th>
+            <th>Titular</th>
+            <th class="col-num">Kilos Despachados</th>
+            <th>Destino</th>
+            <th class="col-center">Fecha / Hora</th>
           </tr>
         </thead>
-        <tbody style="font-weight: 600; color: var(--text-main);">
+        <tbody>
           ${filteredHistory.map(item => `
-            <tr style="border-bottom: 1px solid rgba(255,255,255,0.03);">
-              <td style="padding: 0.85rem 1.15rem; font-weight: 750; color: #ffffff;">#${item.garron}</td>
-              <td style="padding: 0.85rem 1.15rem; color: var(--text-muted);">${item.standardizedCategory || item.category}</td>
-              <td style="padding: 0.85rem 1.15rem; text-align: right; color: #34d399; font-weight: 750; font-family: monospace;">${(item.kg || 0).toFixed(1)} kg</td>
-              <td style="padding: 0.85rem 1.15rem; color: var(--primary); font-weight: 700;">${item.destination || 'N/A'}</td>
-              <td style="padding: 0.85rem 1.15rem; text-align: center; color: var(--text-muted); font-size: 0.78rem;">${new Date(item.dispatchDate).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})} hs</td>
+            <tr>
+              <td data-label="Garrón #" style="font-weight: 750;">#${escapeHtml(item.garron)}</td>
+              <td data-label="Categoría" style="color: var(--text-muted);">${escapeHtml(item.standardizedCategory || item.category || '-')}</td>
+              <td data-label="Titular" style="color: var(--text-muted);">${escapeHtml(normalizeTitularName(item))}</td>
+              <td data-label="Kilos Despachados" class="col-num" style="color: #10b981; font-weight: 750;">${(Number(item.kg) || 0).toFixed(1)} kg</td>
+              <td data-label="Destino" style="color: var(--primary); font-weight: 700;">${escapeHtml(item.destination || 'N/A')}</td>
+              <td data-label="Fecha / Hora" class="col-center" style="color: var(--text-muted); font-size: 0.78rem;">${new Date(item.dispatchDate).toLocaleString('es-AR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })} hs</td>
             </tr>`).join('')}
         </tbody>
       `;
@@ -2235,7 +2340,7 @@ export function renderDashboard(container, options) {
       const destSummary = filteredHistory.reduce((acc, i) => {
         const d = i.destination || 'Otro';
         if (!acc[d]) acc[d] = { count: 0, kg: 0 };
-        acc[d].count++; acc[d].kg += i.kg || 0;
+        acc[d].count++; acc[d].kg += Number(i.kg) || 0;
         return acc;
       }, {});
       
@@ -2246,7 +2351,7 @@ export function renderDashboard(container, options) {
           style: 'border-left: 3px solid #10b981; padding: 0.95rem 1.15rem; border-radius: 12px; background: rgba(16, 185, 129, 0.03);' 
         });
         card.innerHTML = `
-          <div style="font-size: 0.7rem; color: var(--text-muted); font-weight: 750; text-transform: uppercase; letter-spacing: 0.5px;">${dest}</div>
+          <div style="font-size: 0.7rem; color: var(--text-muted); font-weight: 750; text-transform: uppercase; letter-spacing: 0.5px;">${escapeHtml(dest)}</div>
           <div style="font-weight: 800; font-size: 1.25rem; color: #34d399; margin: 0.25rem 0; font-family: monospace;">${val.kg.toLocaleString(undefined, {maximumFractionDigits: 0})} kg</div>
           <div style="font-size: 0.72rem; color: var(--text-muted); font-weight: 600;">${val.count} piezas despachadas</div>
         `;
@@ -2258,10 +2363,34 @@ export function renderDashboard(container, options) {
     dispatchSection.appendChild(dispatchContent);
     wrapper.appendChild(dispatchSection);
 
+    /**
+     * Safe Chart.js loader. Destroys pre-existing bindings first.
+     * @param {string} id - The Canvas identifier.
+     * @param {Object} config - Config parameters structure.
+     * @returns {Chart|null} The initialized instance.
+     */
+    const initChart = (id, config) => { 
+      try { 
+        const canvas = document.getElementById(id); 
+        if (!canvas) return null; 
+        if (chartInstances[id]) chartInstances[id].destroy();
+        chartInstances[id] = new Chart(canvas, config);
+        return chartInstances[id];
+      } catch (err) { console.error(`Error chart ${id}:`, err); return null; } 
+    };
+
+    const renderSalidasChartsDeferred = () => {
+      const isActualDark = document.body.classList.contains('dark');
+      const salidasTextColor = isActualDark ? '#cbd5e1' : '#475569';
+      const salidasBorderColor = isActualDark ? 'rgba(255, 255, 255, 0.07)' : 'rgba(15, 23, 42, 0.08)';
+      salidasSection.renderCharts(initChart, salidasTextColor, salidasBorderColor);
+    };
+
     if (data.length === 0 && stockTotals.kg === 0) {
-      const emptyMsg = el('div', { classes: ['alert', 'info'], text: 'No hay datos operacionales suficientes para desplegar el análisis gráfico.' });
+      const emptyMsg = el('div', { classes: ['alert', 'info'], text: 'No hay viajes o stock disponible para desplegar los gráficos de compras.' });
       wrapper.appendChild(emptyMsg);
       container.appendChild(wrapper);
+      setTimeout(renderSalidasChartsDeferred, 120);
       return;
     }
 
@@ -2271,7 +2400,7 @@ export function renderDashboard(container, options) {
     const sortedDates = Object.keys(trendsMap).sort((a,b) => new Date(a) - new Date(b));
     const chartGrid = el('div', { 
       classes: ['chart-grid'],
-      style: 'display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 2rem; margin-bottom: 2rem;' 
+      style: 'display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 1.5rem; margin-bottom: 2rem;' 
     });
     
     chartGrid.appendChild(el('div', { classes: ['chart-container', 'glass-card'], style: 'padding: 1.5rem; border-radius: 20px;', html: '<h3 style="margin: 0 0 1.25rem 0; font-size: 1.05rem; font-weight: 750;">📈 Tendencias de Precio y Rendimiento</h3><div class="canvas-holder" style="height: 300px; position: relative;"><canvas id="trendChart"></canvas></div>' }));
@@ -2330,7 +2459,8 @@ export function renderDashboard(container, options) {
     };
 
     wrapper.appendChild(el('div', { 
-      style: 'display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 2rem; margin-top: 1.5rem;', 
+      classes: ['dash-ranking-grid'],
+      style: 'display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 1.5rem; margin-top: 1.5rem;', 
       html: renderRankingTable('AGENT', 'Ranking de Comisionistas') + renderRankingTable('PRODUCER', 'Ranking de Productores') 
     }));
 
@@ -2338,26 +2468,13 @@ export function renderDashboard(container, options) {
 
     // --- 6. ChartJS elements rendering ---
     setTimeout(() => {
+      // Render new Salidas de Medias Reses charts (theme-aware)
+      renderSalidasChartsDeferred();
+
       const isDark = document.body.classList.contains('dark') || true; // Force dark-themed colors
       const textColor = isDark ? '#a1a1aa' : '#71717a';
       const borderColor = isDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(0, 0, 0, 0.08)';
       const palette = ['#841d1d', '#10b981', '#3b82f6', '#f59e0b', '#8b5cf6', '#ec4899', '#06b6d4'];
-      
-      /**
-       * Safe Chart.js loader. Destroys pre-existing bindings first.
-       * @param {string} id - The Canvas identifier.
-       * @param {Object} config - Config parameters structure.
-       * @returns {Chart|null} The initialized instance.
-       */
-      const initChart = (id, config) => { 
-        try { 
-          const canvas = document.getElementById(id); 
-          if (!canvas) return null; 
-          if (chartInstances[id]) chartInstances[id].destroy();
-          chartInstances[id] = new Chart(canvas, config);
-          return chartInstances[id];
-        } catch (err) { console.error(`Error chart ${id}:`, err); return null; } 
-      };
       
       // Chart 1: Trends
       initChart('trendChart', { 

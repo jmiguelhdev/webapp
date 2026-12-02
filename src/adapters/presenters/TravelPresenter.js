@@ -2,6 +2,14 @@
 import { GetTravels } from '../../domain/usecases/GetTravels.js';
 import { CalculateCategoryStats } from '../../domain/usecases/CalculateCategoryStats.js';
 import { GetStockSummary } from '../../domain/usecases/GetStockSummary.js';
+import {
+  CalculateFaenaDispatchAnalytics,
+  DEFAULT_DASHBOARD_TITULAR,
+  extractTitularOptions,
+  filterFaenaByTitulares,
+  resolveDefaultTitularMatch,
+  toLocalDateKey
+} from '../../domain/usecases/CalculateFaenaDispatchAnalytics.js';
 import { PdfFaenaService } from '../../frameworks/services/PdfFaenaService.js';
 import { SHARED_DATA_SOURCE_UID } from '../../config.js';
 import { debounce } from '../../utils.js';
@@ -27,6 +35,7 @@ export class TravelPresenter {
     this.getTravelsUseCase = new GetTravels(travelRepository);
     this.calculateStatsUseCase = new CalculateCategoryStats();
     this.getStockSummaryUseCase = new GetStockSummary();
+    this.calculateDispatchAnalyticsUseCase = new CalculateFaenaDispatchAnalytics();
     this.pdfService = new PdfFaenaService();
     this.ui = ui;
     this.allTravels = [];
@@ -37,12 +46,14 @@ export class TravelPresenter {
     this.historyItemsCache = null;
     this.clientsCache = null;
     this.categoryPricesCache = null;
-    // Default: last month range
+    this._titularDefaultApplied = false;
+    this._userModifiedTitularFilter = false;
+    // Default: last month range (local timezone)
     const _today = new Date();
     const _oneMonthAgo = new Date(_today);
     _oneMonthAgo.setMonth(_oneMonthAgo.getMonth() - 1);
-    const _defaultStart = _oneMonthAgo.toISOString().split('T')[0];
-    const _defaultEnd = _today.toISOString().split('T')[0];
+    const _defaultStart = toLocalDateKey(_oneMonthAgo.getTime()) || _oneMonthAgo.toISOString().split('T')[0];
+    const _defaultEnd = toLocalDateKey(_today.getTime()) || _today.toISOString().split('T')[0];
 
     this.state = {
       filter: 'TODOS',
@@ -53,6 +64,7 @@ export class TravelPresenter {
       includeCommission: false,
       selectedAgents: [], // Multi-select array of agent names
       selectedProducers: [], // Multi-select array of producer names
+      selectedTitulares: [], // Multi-select array of carcass titular names
       selectedAgent: '', // backward compatibility
       selectedProducer: '', // backward compatibility
       currentView: 'dashboard', // Tracks active view for reactive updates
@@ -61,7 +73,15 @@ export class TravelPresenter {
       searchQuery: '',
       dashHistoryFilters: {
         destination: '',
-        date: _today.toISOString().split('T')[0] // Default to today
+        date: _defaultEnd // Default to today (local date)
+      },
+      dashAnalyticsFilters: {
+        period: '30d', // '7d' | '30d' | '90d' | 'all' | 'custom'
+        startDate: _defaultStart,
+        endDate: _defaultEnd,
+        destination: '',
+        metric: 'kg', // 'kg' | 'pieces'
+        activeTab: 'weekday' // 'weekday' | 'destination' | 'tropa'
       }
     };
     
@@ -254,6 +274,41 @@ export class TravelPresenter {
     this.state.selectedProducer = producer || '';
     this.state.page = 1;
     this.refresh();
+  }
+
+  setTitularesFilter(titulares) {
+    this._userModifiedTitularFilter = true;
+    this.state.selectedTitulares = Array.isArray(titulares)
+      ? Array.from(new Set(titulares.map(t => String(t || '').trim()).filter(Boolean)))
+      : (titulares ? [String(titulares).trim()] : []);
+    this.refresh();
+  }
+
+  toggleTitularFilter(titular) {
+    this._userModifiedTitularFilter = true;
+    if (!titular || titular === 'ALL') {
+      this.state.selectedTitulares = [];
+    } else {
+      const normalized = String(titular).trim();
+      const idx = this.state.selectedTitulares.indexOf(normalized);
+      if (idx === -1) {
+        this.state.selectedTitulares = [...this.state.selectedTitulares, normalized];
+      } else {
+        this.state.selectedTitulares = this.state.selectedTitulares.filter(t => t !== normalized);
+      }
+    }
+    this.refresh();
+  }
+
+  setDashAnalyticsFilter(patch, silent = false) {
+    if (!patch || typeof patch !== 'object') return;
+    this.state.dashAnalyticsFilters = {
+      ...this.state.dashAnalyticsFilters,
+      ...patch
+    };
+    if (!silent) {
+      this.showDashboard();
+    }
   }
 
   _validateAndCleanProducers() {
@@ -797,14 +852,68 @@ export class TravelPresenter {
       categoryPrices
     );
 
-    // 4. Calculate stock totals using domain GetStockSummary
-    const stockSummary = this.getStockSummaryUseCase.execute({
+    // 4. Titular options & filtered Stock / Outbound Analytics
+    const titularOptions = extractTitularOptions(stockItems, historyItems);
+    if (!this._titularDefaultApplied && !this._userModifiedTitularFilter && titularOptions.length > 0) {
+      const matchedDefault = resolveDefaultTitularMatch(titularOptions, DEFAULT_DASHBOARD_TITULAR);
+      if (matchedDefault) {
+        this.state.selectedTitulares = [matchedDefault];
+        this._titularDefaultApplied = true;
+      }
+    }
+    if (titularOptions.length > 0 && this.state.selectedTitulares.length > 0) {
+      const validTitularNames = new Set(titularOptions.map(o => o.name));
+      this.state.selectedTitulares = this.state.selectedTitulares.filter(t => validTitularNames.has(t));
+    }
+
+    const filteredStockItems = filterFaenaByTitulares(stockItems, this.state.selectedTitulares);
+    const filteredHistoryItems = filterFaenaByTitulares(historyItems, this.state.selectedTitulares);
+
+    const globalStockSummary = this.getStockSummaryUseCase.execute({
       stockItems,
       draftItems: [],
       achurasItems: [],
       selectedIds: new Set(),
       categoryPriceInputs: {}
     });
+
+    const stockSummary = this.state.selectedTitulares.length > 0
+      ? this.getStockSummaryUseCase.execute({
+          stockItems: filteredStockItems,
+          draftItems: [],
+          achurasItems: [],
+          selectedIds: new Set(),
+          categoryPriceInputs: {}
+        })
+      : globalStockSummary;
+
+    const analyticsFilters = this.state.dashAnalyticsFilters || {};
+    let dispatchAnalytics = this.calculateDispatchAnalyticsUseCase.execute({
+      historyItems,
+      selectedTitulares: this.state.selectedTitulares,
+      period: analyticsFilters.period || '30d',
+      startDate: analyticsFilters.startDate || '',
+      endDate: analyticsFilters.endDate || '',
+      destination: analyticsFilters.destination || ''
+    });
+
+    // If selected destination no longer exists under active titulars, reset it and recompute immediately
+    if (
+      analyticsFilters.destination &&
+      !dispatchAnalytics.availableDestinations.some(
+        d => d.toLowerCase() === analyticsFilters.destination.toLowerCase()
+      )
+    ) {
+      this.state.dashAnalyticsFilters = { ...analyticsFilters, destination: '' };
+      dispatchAnalytics = this.calculateDispatchAnalyticsUseCase.execute({
+        historyItems,
+        selectedTitulares: this.state.selectedTitulares,
+        period: this.state.dashAnalyticsFilters.period || '30d',
+        startDate: this.state.dashAnalyticsFilters.startDate || '',
+        endDate: this.state.dashAnalyticsFilters.endDate || '',
+        destination: ''
+      });
+    }
 
     // 5. Render Dashboard via UI Interface
     this.ui.renderDashboard({
@@ -816,10 +925,20 @@ export class TravelPresenter {
       
       // Stock & Dispatch data
       stockTotals: stockSummary.stockTotals,
-      historyItems,
+      globalStockTotals: globalStockSummary.stockTotals,
+      historyItems: filteredHistoryItems,
       clients,
       categoryPrices,
       dashHistoryFilters: this.state.dashHistoryFilters,
+      dispatchAnalytics,
+      dashAnalyticsFilters: this.state.dashAnalyticsFilters,
+      onDashAnalyticsFilter: (patch, silent = false) => this.setDashAnalyticsFilter(patch, silent),
+
+      // Titular multi-select filter state & handlers
+      titularOptions,
+      selectedTitulares: this.state.selectedTitulares,
+      onTitularToggle: (titular) => this.toggleTitularFilter(titular),
+      onTitularesChange: (titulares) => this.setTitularesFilter(titulares),
 
       // Filter state & handlers
       agents: uniqueAgents,

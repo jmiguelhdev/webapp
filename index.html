@@ -2,7 +2,7 @@
 <html lang="es">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Frigorífico Pampa — Gestión Integral</title>
   <link rel="stylesheet" href="/src/style.css" />
   <link rel="manifest" href="/manifest.json" />
@@ -40,10 +40,10 @@
       </div>
 
       <!-- Exportador contextual -->
-      <button id="export-pdf" class="btn-icon" title="Exportar Datos (PDF / Excel)">📥</button>
+      <button id="export-pdf" class="btn-icon" aria-label="Exportar datos en PDF o Excel" title="Exportar Datos (PDF / Excel)"><span aria-hidden="true">📥</span></button>
       
       <!-- Alternador de Tema -->
-      <button id="theme-toggle" class="theme-toggle" title="Cambiar Tema Claro / Oscuro">☀️</button>
+      <button id="theme-toggle" class="theme-toggle" aria-label="Cambiar tema claro u oscuro" title="Cambiar Tema Claro / Oscuro"><span aria-hidden="true">☀️</span></button>
 
       <!-- Widget de Perfil de Usuario -->
       <div id="header-user-profile" class="header-profile" style="display: none;">
@@ -52,7 +52,7 @@
           <span class="user-email" id="user-display-email">usuario</span>
           <span class="user-role-badge" id="user-display-role">VISOR</span>
         </div>
-        <button id="header-logout-btn" class="btn-logout-header" title="Cerrar Sesión">🚪</button>
+        <button id="header-logout-btn" class="btn-logout-header" aria-label="Cerrar sesión" title="Cerrar Sesión"><span aria-hidden="true">🚪</span></button>
       </div>
     </div>
   </header>
