@@ -2,6 +2,7 @@
 import { collection, getDocs } from 'firebase/firestore';
 
 export const _ttlCache = new Map();
+export const TTL_2MIN  = 2 * 60 * 1000;
 export const TTL_5MIN  = 5 * 60 * 1000;
 export const TTL_10MIN = 10 * 60 * 1000;
 
@@ -18,6 +19,14 @@ export function _setCached(key, data, ttlMs = TTL_5MIN) {
 
 export function _invalidateCached(...keys) {
   keys.forEach(k => _ttlCache.delete(k));
+}
+
+export function _invalidateCachedByPrefix(prefix) {
+  for (const key of Array.from(_ttlCache.keys())) {
+    if (key.startsWith(prefix)) {
+      _ttlCache.delete(key);
+    }
+  }
 }
 
 /**

@@ -1,10 +1,10 @@
 // src/api/ClientApi.js
 import { collection, getDocs, getDoc, doc, updateDoc, setDoc, addDoc, query, where, limit, deleteDoc } from 'firebase/firestore';
 import { localDb } from '../../frameworks/db/localDb.js';
-import { _getCached, _setCached, _invalidateCached, TTL_5MIN } from './common.js';
+import { SyncService } from '../../frameworks/services/SyncService.js';
+import { _getCached, _setCached, _invalidateCached, _invalidateCachedByPrefix, TTL_2MIN, TTL_5MIN } from './common.js';
 
 let clientsCache = null;
-let categoryPricesCache = null;
 
 /** 
  * CLIENTS API
@@ -23,6 +23,16 @@ export async function fetchClients(db) {
 /** Invalidates the in-memory clients cache so the next call reads fresh data from IndexedDB. */
 export function invalidateClientCache() {
   clientsCache = null;
+}
+
+/** Invalidates cached client transactions (either for one client or all). */
+export function invalidateTransactionsCache(clientId) {
+  _invalidateCached('transactions:all');
+  if (clientId) {
+    _invalidateCached(`transactions:client:${clientId}`);
+  } else {
+    _invalidateCachedByPrefix('transactions:client:');
+  }
 }
 
 export async function saveClient(db, clientRecord) {
@@ -59,17 +69,26 @@ export async function saveClient(db, clientRecord) {
 }
 
 /**
- * CONFIG API (Prices by Category)
+ * CONFIG API (Prices by Category) — Caché persistente en IndexedDB de 6 horas
  */
 export async function fetchCategoryPrices(db) {
-  if (categoryPricesCache) return categoryPricesCache;
+  const cachedLocal = await SyncService.getCachedConfig('prices');
+  if (cachedLocal && typeof cachedLocal === 'object') {
+    return cachedLocal;
+  }
+
   const docRef = doc(db, 'config', 'prices');
   const docSnap = await getDoc(docRef);
   if (docSnap.exists()) {
     const data = docSnap.data();
-    // Return the nested prices object if it exists, otherwise the whole object for backward compatibility
-    categoryPricesCache = data.prices || data || {};
-    return categoryPricesCache;
+    const raw = data.prices && typeof data.prices === 'object' ? data.prices : data || {};
+    const cleaned = {};
+    for (const [k, v] of Object.entries(raw)) {
+      if (k === 'updatedAt' || k === 'updatedBy') continue;
+      if (typeof v === 'number' || typeof v === 'string') cleaned[k] = Number(v) || 0;
+    }
+    await SyncService.setCachedConfig('prices', 'config_prices', cleaned);
+    return cleaned;
   }
   return {};
 }
@@ -77,17 +96,22 @@ export async function fetchCategoryPrices(db) {
 export async function saveCategoryPrices(db, pricesRecord) {
   const docRef = doc(db, 'config', 'prices');
   await setDoc(docRef, { prices: pricesRecord, updatedAt: Date.now() });
-  categoryPricesCache = null; // Clear cache on change
+  await SyncService.setCachedConfig('prices', 'config_prices', pricesRecord);
 }
 
 /**
  * TRANSACTIONS API (Debt and Payments)
  */
 export async function fetchTransactions(db, clientId) {
+  const cacheKey = `transactions:client:${clientId}`;
+  const cached = _getCached(cacheKey);
+  if (cached) return cached;
   const collRef = collection(db, 'transactions');
   const q = query(collRef, where("clientId", "==", clientId));
   const snapshot = await getDocs(q);
-  return snapshot.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() }));
+  const result = snapshot.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() }));
+  _setCached(cacheKey, result, TTL_2MIN);
+  return result;
 }
 
 export async function fetchAllTransactions(db) {
@@ -104,7 +128,7 @@ export async function fetchAllTransactions(db) {
 export async function addTransaction(db, transactionRecord) {
   const collRef = collection(db, 'transactions');
   await addDoc(collRef, { ...transactionRecord, createdAt: Date.now() });
-  _invalidateCached('transactions:all');
+  invalidateTransactionsCache(transactionRecord?.clientId);
 }
 
 export async function syncTransactionByCheck(db, collectionName, checkId, side, transactionData) {
@@ -116,6 +140,7 @@ export async function syncTransactionByCheck(db, collectionName, checkId, side, 
     for (const docSnap of snapshot.docs) {
       await deleteDoc(doc(db, collectionName, docSnap.id));
     }
+    invalidateTransactionsCache();
     return;
   }
   
@@ -125,6 +150,7 @@ export async function syncTransactionByCheck(db, collectionName, checkId, side, 
   } else {
     await addDoc(collRef, { ...transactionData, checkId, checkSide: side, createdAt: Date.now() });
   }
+  invalidateTransactionsCache(transactionData?.clientId);
 }
 
 export async function fetchTransactionsInRange(db, clientId, startDate, endDate) {

@@ -1,4 +1,5 @@
 // src/domain/usecases/CalculateFaenaDispatchAnalytics.js
+import { isDispatchedLikeStatus } from '../utils/faenaSyncHelpers.js';
 
 /**
  * Etiqueta estándar para medias reses que no tienen titular asignado.
@@ -180,7 +181,7 @@ export function extractTitularOptions(stockItems = [], historyItems = []) {
   }
 
   for (const item of historyItems) {
-    if (!item || (item.status && item.status !== 'DISPATCHED')) continue;
+    if (!item || (item.status && !isDispatchedLikeStatus(item.status))) continue;
     const entry = ensureEntry(normalizeTitularName(item));
     entry.dispatchedCount += 1;
     entry.totalCount += 1;
@@ -299,10 +300,10 @@ export class CalculateFaenaDispatchAnalytics {
     destination = '',
     nowMs = Date.now()
   } = {}) {
-    // 1. Mantener únicamente registros DISPATCHED con timestamp de despacho válido
+    // 1. Mantener únicamente registros DISPATCHED / RECEIVED con timestamp de despacho válido
     const validDispatched = (historyItems || []).filter(item => {
       if (!item) return false;
-      if (item.status && item.status !== 'DISPATCHED') return false;
+      if (item.status && !isDispatchedLikeStatus(item.status)) return false;
       return resolveTimestampMs(item.dispatchDate) !== null;
     });
 

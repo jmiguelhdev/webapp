@@ -1,143 +1,141 @@
-// src/api/FaenaApi.js
-import { collection, getDocs, getDoc, doc, updateDoc, setDoc, addDoc, query, where, limit, arrayUnion, writeBatch, onSnapshot } from 'firebase/firestore';
+// src/adapters/api/FaenaApi.js
+import {
+  collection,
+  getDocs,
+  getDoc,
+  doc,
+  updateDoc,
+  setDoc,
+  addDoc,
+  query,
+  where,
+  limit,
+  arrayUnion,
+  writeBatch
+} from 'firebase/firestore';
 import { localDb } from '../../frameworks/db/localDb.js';
-import { _getCached, _setCached, _invalidateCached, TTL_5MIN } from './common.js';
-import { invalidateClientCache } from './ClientApi.js';
+import { SyncService } from '../../frameworks/services/SyncService.js';
+import { _invalidateCached } from './common.js';
+import { invalidateClientCache, invalidateTransactionsCache } from './ClientApi.js';
+import {
+  DEFAULT_MARK_CONSUMED_REASON,
+  FAENA_BATCH_WRITE_LIMIT,
+  chunkArray,
+  computeTtlExpiryDate
+} from '../../domain/utils/faenaSyncHelpers.js';
 
-let activeFaenasCache = null;
-let activeFaenasListenerUnsubscribe = null;
-let activeFaenasPromise = null;
+let camarasMemoryCache = null;
 
-let camarasCache = null;
-
-// Cache for recent dispatched faenas (valid for 2 minutes to reduce clicks overhead)
+// Cache for recent dispatched faenas (kept for backward compatibility with callers)
 let recentDispatchedCache = null;
 let recentDispatchedCacheTime = 0;
-const RECENT_DISPATCHED_CACHE_DURATION = 2 * 60 * 1000; 
 
-/** Initialize active faenas listener globally (AVAILABLE and DRAFT) */
-export function initActiveFaenasListener(db, uid, onUpdate) {
-  if (activeFaenasListenerUnsubscribe) return;
-  if (!uid) return;
-
-  const collRef = collection(db, 'faenas_detalle');
-  const q = query(collRef, where("status", "in", ["AVAILABLE", "DRAFT"]));
-
-  console.log("[Firebase Sync] Initializing global listener for AVAILABLE and DRAFT faenas...");
-  activeFaenasPromise = new Promise((resolve, reject) => {
-    let resolved = false;
-    activeFaenasListenerUnsubscribe = onSnapshot(q, async (snapshot) => {
-      activeFaenasCache = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-      console.log(`[Firebase Sync] Active faenas updated in cache. Count: ${activeFaenasCache.length}`);
-      
-      try {
-        if (activeFaenasCache.length > 0) {
-          await localDb.faenas_detalle.bulkPut(activeFaenasCache);
-        }
-
-        // Handle items that left AVAILABLE / DRAFT (e.g. dispatched or cancelled)
-        const removedChanges = snapshot.docChanges().filter(c => c.type === 'removed');
-        for (const change of removedChanges) {
-          const docId = change.doc.id;
-          try {
-            const freshDoc = await getDoc(change.doc.ref);
-            if (freshDoc.exists()) {
-              await localDb.faenas_detalle.put({ id: freshDoc.id, ...freshDoc.data() });
-            } else {
-              await localDb.faenas_detalle.delete(docId);
-            }
-          } catch (e) {
-            console.warn("[FaenaListener] Could not refresh removed doc:", docId, e);
-          }
-        }
-      } catch (err) {
-        console.error("[FaenaListener] Error syncing active faenas into localDb:", err);
-      }
-
-      // Notify UI reactively
-      window.dispatchEvent(new CustomEvent('app:stock-updated'));
-      if (typeof onUpdate === 'function') {
-        onUpdate();
-      }
-
-      if (!resolved) {
-        resolved = true;
-        resolve(activeFaenasCache);
-      }
-    }, (error) => {
-      console.error("[Firebase Sync] Error in active faenas onSnapshot:", error);
-      if (!resolved) {
-        resolved = true;
-        reject(error);
-      }
-    });
-  });
+function notifyStockUpdated() {
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(new CustomEvent('app:stock-updated'));
+  }
 }
 
-/** Stop active faenas listener globally */
-export function stopActiveFaenasListener() {
-  if (activeFaenasListenerUnsubscribe) {
-    activeFaenasListenerUnsubscribe();
-    activeFaenasListenerUnsubscribe = null;
-    activeFaenasPromise = null;
-    activeFaenasCache = null;
-    console.log("[Firebase Sync] Active faenas listener stopped.");
+async function resolveTtlExpireAt(collectionName, referenceEpochMs = Date.now()) {
+  try {
+    const policies = await SyncService.getCachedConfig('ttl_policies');
+    if (!policies || !policies[collectionName]) return null;
+    return computeTtlExpiryDate(policies[collectionName], referenceEpochMs);
+  } catch (e) {
+    console.warn(`[FaenaApi] No se pudo calcular expireAt para ${collectionName}:`, e);
+    return null;
   }
 }
 
 /**
- * Save detailed faena/carcass data for a specific travel.
+ * Listener realtime global DESACTIVADO deliberadamente para proteger la cuota de lecturas de Firebase.
+ * En su lugar, la WebApp utiliza sincronización incremental paginada (`SyncService.syncFaena`)
+ * + write-through inmediato a IndexedDB (`localDb`), replicando el patrón de Fabrica KMP.
+ */
+export function initActiveFaenasListener(_db, _uid, _onUpdate) {
+  console.log('[Firebase Sync] Listener global onSnapshot deshabilitado (modo delta incremental + caché local).');
+}
+
+/** Stop active faenas listener globally (no-op seguro para compatibilidad). */
+export function stopActiveFaenasListener() {
+  // No hay listener onSnapshot activo; no-op seguro.
+}
+
+/**
+ * Save detailed faena/carcass data for a specific travel (chunked <= 150 docs/batch).
  */
 export async function saveFaenaDetalle(db, uid, faenaRecords) {
-  if (!uid) throw new Error("UID is required to save details");
+  if (!uid) throw new Error('UID is required to save details');
+  if (!Array.isArray(faenaRecords) || faenaRecords.length === 0) return;
+
   const collRef = collection(db, 'faenas_detalle');
-  const batch = writeBatch(db);
-  
   const now = Date.now();
   const recordsToPut = [];
 
-  faenaRecords.forEach(record => {
-    const newDocRef = doc(collRef);
-    const docId = newDocRef.id;
-    const recordData = {
-      ...record,
-      id: docId,
-      ownerUid: uid,
-      createdAt: now,
-      updatedAt: now
-    };
-    batch.set(newDocRef, recordData);
-    recordsToPut.push(recordData);
-  });
-  
-  await batch.commit();
+  for (const chunk of chunkArray(faenaRecords, FAENA_BATCH_WRITE_LIMIT)) {
+    const batch = writeBatch(db);
+    chunk.forEach(record => {
+      const newDocRef = record.id ? doc(db, 'faenas_detalle', record.id) : doc(collRef);
+      const docId = newDocRef.id;
+      const recordData = {
+        ...record,
+        id: docId,
+        ownerUid: uid,
+        createdAt: record.createdAt || now,
+        updatedAt: now
+      };
+      batch.set(newDocRef, recordData);
+      recordsToPut.push(recordData);
+    });
+    await batch.commit();
+  }
 
   // Write-Through Cache to Dexie
   if (recordsToPut.length > 0) {
-    await localDb.faenas_detalle.bulkPut(recordsToPut.map(r => ({
-      ...r,
-      barcode: r.barcode || null
-    })));
+    await localDb.faenas_detalle.bulkPut(
+      recordsToPut.map(r => ({
+        ...r,
+        barcode: r.barcode || null
+      }))
+    );
   }
 
   invalidateRecentDispatchedCache();
+  notifyStockUpdated();
 }
 
 /**
- * Check if a faena PDF was already processed by searching its filename in the details collection.
+ * Check if a faena PDF was already processed.
+ * Consulta primero IndexedDB para evitar lecturas innecesarias a Firestore.
  */
 export async function checkIfFaenaExists(db, uid, fileName) {
   if (!fileName) return false;
+  try {
+    const localMatch = await localDb.faenas_detalle.filter(f => f.fileName === fileName).first();
+    if (localMatch) return true;
+  } catch (e) {
+    console.warn('[FaenaApi] Error buscando fileName en localDb:', e);
+  }
   const collRef = collection(db, 'faenas_detalle');
-  const q = query(collRef, where("fileName", "==", fileName), limit(1));
+  const q = query(collRef, where('fileName', '==', fileName), limit(1));
   const snapshot = await getDocs(q);
   return !snapshot.empty;
 }
 
+/**
+ * Check if a tropa already exists (Local-First con fallback a Firestore limit(1)).
+ */
 export async function checkIfTropaExists(db, uid, tropa) {
   if (!tropa) return false;
+  const normalizedTropa = String(tropa).trim();
+  try {
+    const localMatch = await localDb.faenas_detalle.where('tropa').equals(normalizedTropa).first();
+    if (localMatch) return true;
+  } catch (e) {
+    console.warn('[FaenaApi] Error buscando tropa en localDb:', e);
+  }
   const collRef = collection(db, 'faenas_detalle');
-  const q = query(collRef, where("tropa", "==", tropa), limit(1));
+  const q = query(collRef, where('tropa', '==', normalizedTropa), limit(1));
   const snapshot = await getDocs(q);
   return !snapshot.empty;
 }
@@ -151,53 +149,66 @@ export function invalidateRecentDispatchedCache() {
 }
 
 /**
- * Fetch active and recent (last 30 days) faena details.
+ * Fetch faena details from local IndexedDB (0 Firestore reads).
  */
-export async function fetchFaenaDetalle(db, uid) {
+export async function fetchFaenaDetalle(_db, _uid) {
   return localDb.faenas_detalle.toArray();
 }
 
 /**
- * Update the status of multiple faena detail records (e.g., to DISPATCHED).
+ * Update the status of multiple faena detail records (chunked <= 150 docs/batch).
  */
 export async function updateFaenasStatus(db, uid, recordIds, updateData) {
   if (!uid || !recordIds || recordIds.length === 0) return;
-  const batch = writeBatch(db);
-  
+
+  const uniqueIds = Array.from(new Set(recordIds));
   const now = Date.now();
   const fullUpdateData = {
     ...updateData,
     updatedAt: now
   };
-  
-  recordIds.forEach(id => {
-    const docRef = doc(db, 'faenas_detalle', id);
-    batch.update(docRef, fullUpdateData);
-  });
-  
-  await batch.commit();
+
+  // Si vuelve a estado activo (AVAILABLE / DRAFT), limpiar expireAt explícitamente
+  if (fullUpdateData.status === 'AVAILABLE' || fullUpdateData.status === 'DRAFT') {
+    fullUpdateData.expireAt = null;
+  }
+
+  for (const idChunk of chunkArray(uniqueIds, FAENA_BATCH_WRITE_LIMIT)) {
+    const batch = writeBatch(db);
+    idChunk.forEach(id => {
+      const docRef = doc(db, 'faenas_detalle', id);
+      batch.update(docRef, fullUpdateData);
+    });
+    await batch.commit();
+  }
 
   // Write-Through Cache to Dexie
-  for (const id of recordIds) {
-    const existing = await localDb.faenas_detalle.get(id);
+  const existingItems = await localDb.faenas_detalle.bulkGet(uniqueIds);
+  const toPut = [];
+  existingItems.forEach(existing => {
     if (existing) {
-      await localDb.faenas_detalle.put({
+      toPut.push({
         ...existing,
         ...fullUpdateData
       });
     }
+  });
+  if (toPut.length > 0) {
+    await localDb.faenas_detalle.bulkPut(toPut);
   }
 
   invalidateRecentDispatchedCache();
+  notifyStockUpdated();
 }
 
 /**
- * Fetch dispatched faenas for a client in a date range.
+ * Fetch dispatched faenas (DISPATCHED y RECEIVED) for a client in a date range.
+ * Lee exclusivamente desde IndexedDB (0 lecturas a Firestore).
  */
-export async function fetchDispatchedFaenasInRange(db, clientName, startDate, endDate) {
-  // Read from local IndexedDB (already synced) — avoids a full Firestore collection read
+export async function fetchDispatchedFaenasInRange(_db, clientName, startDate, endDate) {
   let faenas = await localDb.faenas_detalle
-    .where('status').equals('DISPATCHED')
+    .where('status')
+    .anyOf(['DISPATCHED', 'RECEIVED'])
     .toArray();
 
   if (clientName) {
@@ -213,32 +224,54 @@ export async function fetchDispatchedFaenasInRange(db, clientName, startDate, en
 }
 
 /**
- * Move faenas to another camera, recording the event in the history.
+ * Move faenas to another camera, recording the event in history (chunked <= 150).
  */
 export async function moveFaenasToCamara(db, uid, recordsInfo, camaraId) {
   if (!uid || !recordsInfo || recordsInfo.length === 0) return;
   const now = Date.now();
-  const batch = writeBatch(db);
-  
-  recordsInfo.forEach(info => {
-    const docRef = doc(db, 'faenas_detalle', info.id);
-    const movement = { from: info.fromCamaraId || null, to: camaraId, date: now };
-    batch.update(docRef, {
-      camaraId: camaraId,
-      movements: arrayUnion(movement),
-      updatedAt: now
+
+  for (const chunk of chunkArray(recordsInfo, FAENA_BATCH_WRITE_LIMIT)) {
+    const batch = writeBatch(db);
+    chunk.forEach(info => {
+      const docRef = doc(db, 'faenas_detalle', info.id);
+      const movement = {
+        id: `MOV_CAM_${info.id}_${now}`,
+        type: 'CAMARA',
+        typeLabel: 'Movimiento de Cámara',
+        from: info.fromCamaraId || null,
+        to: camaraId,
+        date: now,
+        timestamp: now
+      };
+      batch.update(docRef, {
+        camaraId,
+        movements: arrayUnion(movement),
+        updatedAt: now
+      });
     });
-  });
-  
-  await batch.commit();
+    await batch.commit();
+  }
 
   // Write-Through Cache to Dexie
+  const ids = recordsInfo.map(i => i.id);
+  const existingMap = new Map(
+    (await localDb.faenas_detalle.bulkGet(ids)).filter(Boolean).map(item => [item.id, item])
+  );
+  const toPut = [];
   for (const info of recordsInfo) {
-    const existing = await localDb.faenas_detalle.get(info.id);
+    const existing = existingMap.get(info.id);
     if (existing) {
-      const movement = { from: info.fromCamaraId || null, to: camaraId, date: now };
+      const movement = {
+        id: `MOV_CAM_${info.id}_${now}`,
+        type: 'CAMARA',
+        typeLabel: 'Movimiento de Cámara',
+        from: info.fromCamaraId || null,
+        to: camaraId,
+        date: now,
+        timestamp: now
+      };
       const movements = existing.movements ? [...existing.movements, movement] : [movement];
-      await localDb.faenas_detalle.put({
+      toPut.push({
         ...existing,
         camaraId,
         movements,
@@ -246,92 +279,375 @@ export async function moveFaenasToCamara(db, uid, recordsInfo, camaraId) {
       });
     }
   }
+  if (toPut.length > 0) {
+    await localDb.faenas_detalle.bulkPut(toPut);
+  }
 
   invalidateRecentDispatchedCache();
+  notifyStockUpdated();
 }
 
 /**
- * ACHURAS STOCK API
+ * Marca una o más medias reses AVAILABLE como CONSUMED sin generar despacho ni deuda
+ * en cuenta corriente (paridad exacta con `DefaultFaenaRepository.markCarcassesAsConsumed` en KMP).
  */
-export async function addAchurasBatch(db, uid, tropa, date, quantity) {
-  if (!uid) throw new Error("UID is required to add achuras");
-  const collRef = collection(db, 'achuras_stock');
-  await addDoc(collRef, {
-    ownerUid: uid,
-    tropa: tropa,
-    date: date || Date.now(),
-    initialQuantity: quantity,
-    availableQuantity: quantity,
-    createdAt: Date.now(),
-    updatedAt: Date.now()
-  });
-  _invalidateCached('achuras_stock');
+export async function markCarcassesAsConsumed(db, uid, carcasses, reason = '', operatorName = 'Administrador') {
+  if (!uid) throw new Error('UID es requerido para marcar medias reses como consumidas');
+  if (!Array.isArray(carcasses) || carcasses.length === 0) return { consumedCount: 0 };
+
+  const dedupMap = new Map();
+  for (const c of carcasses) {
+    if (c && c.id && String(c.status || 'AVAILABLE').toUpperCase() === 'AVAILABLE') {
+      dedupMap.set(c.id, c);
+    }
+  }
+  const targets = Array.from(dedupMap.values());
+  if (targets.length === 0) {
+    throw new Error('Ninguna media res seleccionada está disponible para marcar como consumida.');
+  }
+
+  const now = Date.now();
+  const cleanReason = String(reason || '').trim() || DEFAULT_MARK_CONSUMED_REASON;
+  const expireAt = await resolveTtlExpireAt('faenas_detalle', now);
+
+  const localUpdates = [];
+  for (const chunk of chunkArray(targets, FAENA_BATCH_WRITE_LIMIT)) {
+    const batch = writeBatch(db);
+    chunk.forEach(c => {
+      const movement = {
+        id: `MOV_CON_${c.id}_${now}`,
+        type: 'CONSUMO_HISTORICO',
+        typeLabel: 'Consumo Histórico (Sin Despacho)',
+        description: `Marcada como consumida sin despacho ni impacto en cuenta corriente. Motivo: ${cleanReason}`,
+        origin: c.camaraId || null,
+        from: c.camaraId || null,
+        to: 'CONSUMED',
+        weight: c.kg,
+        operator: operatorName || 'Administrador',
+        date: now,
+        timestamp: now
+      };
+      const docRef = doc(db, 'faenas_detalle', c.id);
+      const patch = {
+        status: 'CONSUMED',
+        destination: null,
+        destinationClientId: null,
+        dispatchPrice: null,
+        dispatchDate: null,
+        expireAt,
+        updatedAt: now
+      };
+      batch.update(docRef, {
+        ...patch,
+        movements: arrayUnion(movement)
+      });
+      localUpdates.push({
+        ...c,
+        ...patch,
+        movements: [...(c.movements || []), movement]
+      });
+    });
+    await batch.commit();
+  }
+
+  if (localUpdates.length > 0) {
+    await localDb.faenas_detalle.bulkPut(localUpdates);
+  }
+
+  invalidateRecentDispatchedCache();
+  notifyStockUpdated();
+  return { consumedCount: localUpdates.length, reason: cleanReason };
 }
 
-export async function fetchAchurasStock(db, uid) {
-  const cacheKey = 'achuras_stock';
-  const cached = _getCached(cacheKey);
-  if (cached) return cached;
+/**
+ * Anula el despacho de una o más medias reses en estado DISPATCHED:
+ * - Restituye el estado a AVAILABLE, limpia destino/precio/fecha/expireAt.
+ * - Registra movimiento `ANULACION_DESPACHO`.
+ * - Genera transacción `PAYMENT` de devolución en la cuenta corriente del cliente si corresponde.
+ * (Paridad con `DefaultFaenaRepository.revertDispatchedCarcasses` en KMP).
+ */
+export async function revertDispatchedCarcasses(db, uid, carcasses, reason, operatorName = 'Administrador') {
+  if (!uid) throw new Error('UID es requerido para anular despachos');
+  const cleanReason = String(reason || '').trim();
+  if (!cleanReason) throw new Error('Debe indicar un motivo para anular el despacho.');
+  if (!Array.isArray(carcasses) || carcasses.length === 0) return { revertedCount: 0, refundsCreated: 0 };
+
+  const dedupMap = new Map();
+  for (const c of carcasses) {
+    if (c && c.id && String(c.status || '').toUpperCase() === 'DISPATCHED') {
+      dedupMap.set(c.id, c);
+    }
+  }
+  const targets = Array.from(dedupMap.values());
+  if (targets.length === 0) {
+    throw new Error('Solo se pueden anular medias reses en estado Despachada (no recibidas en sucursal).');
+  }
+
+  const now = Date.now();
+  const localClients = await localDb.clientes.toArray();
+  const clientByName = new Map(
+    localClients
+      .filter(cl => cl && cl.name)
+      .map(cl => [String(cl.name).trim().toLowerCase(), cl])
+  );
+
+  // Agrupar por cliente para emitir devolución en cuenta corriente si hubo precio de despacho
+  const refundsByClient = new Map();
+  for (const c of targets) {
+    let clientId = c.destinationClientId || null;
+    if (!clientId && c.destination) {
+      const matched = clientByName.get(String(c.destination).trim().toLowerCase());
+      if (matched) clientId = matched.id;
+    }
+    if (!clientId) continue;
+
+    // Buscar precio: campo `dispatchPrice` o último movimiento `DISPATCH` con `price`
+    let unitPrice = Number(c.dispatchPrice) || 0;
+    if (unitPrice <= 0 && Array.isArray(c.movements)) {
+      const lastDispatchMov = [...c.movements]
+        .reverse()
+        .find(m => m && (m.type === 'DISPATCH' || m.type === 'DESTINATION') && Number(m.price) > 0);
+      if (lastDispatchMov) unitPrice = Number(lastDispatchMov.price) || 0;
+    }
+
+    const kg = Number(c.kg) || 0;
+    const itemAmount = kg * unitPrice;
+    if (!refundsByClient.has(clientId)) {
+      refundsByClient.set(clientId, { clientId, destName: c.destination || 'Cliente', items: [], totalRefund: 0 });
+    }
+    const entry = refundsByClient.get(clientId);
+    entry.items.push(c);
+    if (itemAmount > 0) entry.totalRefund += itemAmount;
+  }
+
+  const transColl = collection(db, 'transactions');
+  const localUpdates = [];
+  const chunks = chunkArray(targets, FAENA_BATCH_WRITE_LIMIT);
+  let refundsCreated = 0;
+
+  for (let idx = 0; idx < chunks.length; idx++) {
+    const chunk = chunks[idx];
+    const batch = writeBatch(db);
+
+    chunk.forEach(c => {
+      const movement = {
+        id: `MOV_REV_${c.id}_${now}`,
+        type: 'ANULACION_DESPACHO',
+        typeLabel: 'Anulación de Despacho',
+        description: `Despacho a '${c.destination || 'Cliente'}' anulado. Restituida a stock disponible. Motivo: ${cleanReason}`,
+        from: c.destination || null,
+        to: c.camaraId || 'Stock',
+        weight: c.kg,
+        pricePerKg: c.dispatchPrice || null,
+        operator: operatorName || 'Administrador',
+        date: now,
+        timestamp: now
+      };
+      const patch = {
+        status: 'AVAILABLE',
+        destination: null,
+        destinationClientId: null,
+        dispatchPrice: null,
+        dispatchDate: null,
+        expireAt: null,
+        updatedAt: now
+      };
+      batch.update(doc(db, 'faenas_detalle', c.id), {
+        ...patch,
+        movements: arrayUnion(movement)
+      });
+      localUpdates.push({
+        ...c,
+        ...patch,
+        movements: [...(c.movements || []), movement]
+      });
+    });
+
+    // Adjuntar transacciones de devolución en el último lote para atomicidad
+    if (idx === chunks.length - 1) {
+      for (const refund of refundsByClient.values()) {
+        if (refund.totalRefund > 0) {
+          const identifiers = refund.items
+            .map(i => `T${i.tropa}-G${i.garron}`)
+            .join(', ');
+          const txRef = doc(transColl);
+          batch.set(txRef, {
+            clientId: refund.clientId,
+            type: 'PAYMENT',
+            amount: refund.totalRefund,
+            description: `Anulación Despacho Faena: ${refund.items.length} medias reses [${identifiers}]. Motivo: ${cleanReason}`,
+            date: now,
+            createdAt: now,
+            updatedAt: now
+          });
+          refundsCreated++;
+        }
+      }
+    }
+
+    await batch.commit();
+  }
+
+  if (localUpdates.length > 0) {
+    await localDb.faenas_detalle.bulkPut(localUpdates);
+  }
+
+  invalidateRecentDispatchedCache();
+  invalidateTransactionsCache();
+  invalidateClientCache();
+  notifyStockUpdated();
+  return { revertedCount: localUpdates.length, refundsCreated };
+}
+
+/**
+ * ACHURAS STOCK API (Local-First con IndexedDB + Write-Through + TTL expireAt)
+ */
+export async function addAchurasBatch(db, uid, tropa, date, quantity) {
+  if (!uid) throw new Error('UID is required to add achuras');
+  const now = Date.now();
+  const payload = {
+    ownerUid: uid,
+    tropa: String(tropa || ''),
+    date: date || now,
+    initialQuantity: Number(quantity) || 0,
+    availableQuantity: Number(quantity) || 0,
+    expireAt: null,
+    createdAt: now,
+    updatedAt: now
+  };
   const collRef = collection(db, 'achuras_stock');
-  const snapshot = await getDocs(collRef);
-  const result = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }))
-    .filter(d => d.availableQuantity > 0)
+  const docRef = await addDoc(collRef, payload);
+
+  await localDb.achuras_stock.put({ id: docRef.id, ...payload });
+  _invalidateCached('achuras_stock');
+  notifyStockUpdated();
+  return docRef.id;
+}
+
+export async function fetchAchurasStock(_db, _uid) {
+  // Local-First desde IndexedDB (sincronizado incrementalmente por SyncService.syncAchurasStock)
+  const allLocal = await localDb.achuras_stock.toArray();
+  return allLocal
+    .filter(d => (Number(d.availableQuantity) || 0) > 0)
     .sort((a, b) => (a.date || 0) - (b.date || 0));
-  _setCached(cacheKey, result, TTL_5MIN);
-  return result;
 }
 
 export async function consumeAchuras(db, uid, quantityToConsume) {
-  if (!uid) throw new Error("UID is required to consume achuras");
-  
-  // Fetch available batches sorted by date (FIFO)
+  if (!uid) throw new Error('UID is required to consume achuras');
+
+  // Fetch available batches sorted by date (FIFO) from IndexedDB
   const batches = await fetchAchurasStock(db, uid);
-  
-  const totalAvailable = batches.reduce((sum, b) => sum + b.availableQuantity, 0);
+
+  const totalAvailable = batches.reduce((sum, b) => sum + (Number(b.availableQuantity) || 0), 0);
   if (totalAvailable < quantityToConsume) {
     throw new Error(`Stock insuficiente de achuras. Disponible: ${totalAvailable}, Requerido: ${quantityToConsume}`);
   }
-  
+
   let remainingToConsume = quantityToConsume;
-  const batch = writeBatch(db);
-  
+  const now = Date.now();
+  const expireAt = await resolveTtlExpireAt('achuras_stock', now);
+  const updates = [];
+
   for (const b of batches) {
     if (remainingToConsume <= 0) break;
-    
-    const docRef = doc(db, 'achuras_stock', b.id);
-    if (b.availableQuantity <= remainingToConsume) {
-      batch.update(docRef, { availableQuantity: 0, updatedAt: Date.now() });
-      remainingToConsume -= b.availableQuantity;
+    const avail = Number(b.availableQuantity) || 0;
+    if (avail <= remainingToConsume) {
+      updates.push({
+        lot: b,
+        patch: { availableQuantity: 0, expireAt, updatedAt: now }
+      });
+      remainingToConsume -= avail;
     } else {
-      batch.update(docRef, { availableQuantity: b.availableQuantity - remainingToConsume, updatedAt: Date.now() });
+      updates.push({
+        lot: b,
+        patch: { availableQuantity: avail - remainingToConsume, updatedAt: now }
+      });
       remainingToConsume = 0;
     }
   }
-  
-  await batch.commit();
-  _invalidateCached('achuras_stock'); // stock changed
+
+  for (const chunk of chunkArray(updates, FAENA_BATCH_WRITE_LIMIT)) {
+    const batch = writeBatch(db);
+    chunk.forEach(({ lot, patch }) => {
+      batch.update(doc(db, 'achuras_stock', lot.id), patch);
+    });
+    await batch.commit();
+  }
+
+  if (updates.length > 0) {
+    await localDb.achuras_stock.bulkPut(updates.map(({ lot, patch }) => ({ ...lot, ...patch })));
+  }
+  _invalidateCached('achuras_stock');
+  notifyStockUpdated();
 }
 
 /**
- * CONFIG API (Camaras de Frio)
+ * Marca lotes de achuras seleccionados como consumidos (availableQuantity = 0) sin generar
+ * despacho ni deuda en cuenta corriente (paridad con `DefaultFaenaRepository.markAchurasAsConsumed`).
+ */
+export async function markAchurasAsConsumed(db, uid, achurasLots, reason = '') {
+  if (!uid) throw new Error('UID es requerido para marcar achuras como consumidas');
+  if (!Array.isArray(achurasLots) || achurasLots.length === 0) return { consumedLotsCount: 0, totalJuegos: 0 };
+
+  const dedupMap = new Map();
+  for (const lot of achurasLots) {
+    if (lot && lot.id && (Number(lot.availableQuantity) || 0) > 0) {
+      dedupMap.set(lot.id, lot);
+    }
+  }
+  const targets = Array.from(dedupMap.values());
+  if (targets.length === 0) {
+    throw new Error('Ningún lote de achuras seleccionado tiene stock disponible.');
+  }
+
+  const now = Date.now();
+  const cleanReason = String(reason || '').trim() || DEFAULT_MARK_CONSUMED_REASON;
+  const expireAt = await resolveTtlExpireAt('achuras_stock', now);
+  const totalJuegos = targets.reduce((sum, l) => sum + (Number(l.availableQuantity) || 0), 0);
+
+  const patch = {
+    availableQuantity: 0,
+    expireAt,
+    updatedAt: now
+  };
+
+  for (const chunk of chunkArray(targets, FAENA_BATCH_WRITE_LIMIT)) {
+    const batch = writeBatch(db);
+    chunk.forEach(lot => {
+      batch.update(doc(db, 'achuras_stock', lot.id), patch);
+    });
+    await batch.commit();
+  }
+
+  await localDb.achuras_stock.bulkPut(targets.map(lot => ({ ...lot, ...patch })));
+  _invalidateCached('achuras_stock');
+  notifyStockUpdated();
+  return { consumedLotsCount: targets.length, totalJuegos, reason: cleanReason };
+}
+
+/**
+ * CONFIG API (Camaras de Frio) — Caché persistente en IndexedDB de 6 horas
  */
 export async function fetchCamaras(db) {
-  if (camarasCache) return camarasCache;
+  const cachedLocal = await SyncService.getCachedConfig('camaras');
+  if (Array.isArray(cachedLocal)) {
+    return cachedLocal;
+  }
+
   const docRef = doc(db, 'config', 'camaras');
   const docSnap = await getDoc(docRef);
-  camarasCache = docSnap.exists() && docSnap.data().list ? docSnap.data().list : [];
-  return camarasCache;
+  const list = docSnap.exists() && Array.isArray(docSnap.data().list) ? docSnap.data().list : [];
+  await SyncService.setCachedConfig('camaras', 'config_camaras', list);
+  return list;
 }
 
 export async function saveCamaras(db, camarasList) {
-  console.log("api.saveCamaras called with:", camarasList);
   const docRef = doc(db, 'config', 'camaras');
   await setDoc(docRef, { list: camarasList, updatedAt: Date.now() });
-  console.log("api.saveCamaras successfully completed");
-  camarasCache = null; // Clear cache on change
+  await SyncService.setCachedConfig('camaras', 'config_camaras', camarasList);
 }
 
-/** Execute a unified dispatch committing all changes atomically in a single write batch */
+/** Execute a unified dispatch committing changes in safe chunks (<= 150 carcasses/batch) */
 export async function executeUnifiedDispatch(db, uid, {
   clientId,
   destName,
@@ -345,72 +661,91 @@ export async function executeUnifiedDispatch(db, uid, {
   rawMaterialBatches,
   carcassesToUpdate
 }) {
-  const batch = writeBatch(db);
+  const now = Date.now();
+  const expireAt = await resolveTtlExpireAt('faenas_detalle', now);
+  const carcassList = Array.isArray(carcassesToUpdate) ? carcassesToUpdate : [];
+  const carcassChunks = chunkArray(carcassList, FAENA_BATCH_WRITE_LIMIT);
+  const firstBatchCarcasses = carcassChunks.length > 0 ? carcassChunks[0] : [];
+
+  const primaryBatch = writeBatch(db);
 
   // 1. Create or link client
   if (isNewClient) {
     const clientRef = doc(db, 'clientes', clientId);
-    batch.set(clientRef, {
+    primaryBatch.set(clientRef, {
       name: destName,
       priceListId: priceListId || null,
-      createdAt: Date.now(),
-      updatedAt: Date.now()
+      createdAt: now,
+      updatedAt: now
     });
   } else if (shouldLinkClient && priceListId) {
     const clientRef = doc(db, 'clientes', clientId);
-    batch.update(clientRef, { priceListId, updatedAt: Date.now() });
+    primaryBatch.update(clientRef, { priceListId, updatedAt: now });
   }
 
   // 2. Save/Update provider
-  const providerRef = doc(db, 'proveedores', String(providerToUpdate.id));
-  if (isNewProvider) {
-    batch.set(providerRef, {
-      ...providerToUpdate,
-      createdAt: Date.now(),
-      updatedAt: Date.now()
-    });
-  } else {
-    batch.update(providerRef, {
-      balance: providerToUpdate.balance,
-      updatedAt: Date.now()
-    });
+  if (providerToUpdate && providerToUpdate.id != null) {
+    const providerRef = doc(db, 'proveedores', String(providerToUpdate.id));
+    if (isNewProvider) {
+      primaryBatch.set(providerRef, {
+        ...providerToUpdate,
+        createdAt: now,
+        updatedAt: now
+      });
+    } else {
+      primaryBatch.update(providerRef, {
+        balance: providerToUpdate.balance,
+        updatedAt: now
+      });
+    }
   }
 
   // 3. Add customer transaction
-  const custTxRef = doc(collection(db, 'transactions'));
-  batch.set(custTxRef, { ...customerTransaction, createdAt: Date.now() });
+  if (customerTransaction) {
+    const custTxRef = doc(collection(db, 'transactions'));
+    primaryBatch.set(custTxRef, { ...customerTransaction, createdAt: now, updatedAt: now });
+  }
 
   // 4. Add provider transaction
   if (providerTransaction) {
     const provTxRef = doc(collection(db, 'transactions'));
-    batch.set(provTxRef, { ...providerTransaction, createdAt: Date.now() });
+    primaryBatch.set(provTxRef, { ...providerTransaction, createdAt: now, updatedAt: now });
   }
 
-  // 5. Save all raw material batches
+  // 5. Save raw material batches
   if (rawMaterialBatches && rawMaterialBatches.length > 0) {
     rawMaterialBatches.forEach(rmb => {
       const rmbRef = doc(db, 'frigorifico_entries', `RAW_${rmb.id}`);
-      batch.set(rmbRef, { ...rmb, updatedAt: Date.now() });
+      primaryBatch.set(rmbRef, { ...rmb, updatedAt: now });
     });
   }
 
-  // 6. Update carcass statuses and history to DISPATCHED
-  const now = Date.now();
-  const deleteAt = new Date(now + 90 * 24 * 60 * 60 * 1000);
-
-  carcassesToUpdate.forEach(c => {
-    const carcassRef = doc(db, 'faenas_detalle', c.id);
-    batch.update(carcassRef, {
-      status: 'DISPATCHED',
-      destination: destName,
-      dispatchDate: now,
-      movements: c.movements,
-      updatedAt: now,
-      deleteAt: deleteAt
-    });
+  // 6. Update first chunk of carcasses atomically alongside accounting writes
+  const buildCarcassPatch = (c) => ({
+    status: 'DISPATCHED',
+    destination: destName,
+    destinationClientId: clientId || null,
+    dispatchPrice: c.dispatchPrice != null ? Number(c.dispatchPrice) : null,
+    dispatchDate: now,
+    movements: c.movements,
+    updatedAt: now,
+    expireAt
   });
 
-  await batch.commit();
+  firstBatchCarcasses.forEach(c => {
+    primaryBatch.update(doc(db, 'faenas_detalle', c.id), buildCarcassPatch(c));
+  });
+
+  await primaryBatch.commit();
+
+  // Commit any remaining carcass chunks if > 150 carcasses were dispatched together
+  for (let i = 1; i < carcassChunks.length; i++) {
+    const extraBatch = writeBatch(db);
+    carcassChunks[i].forEach(c => {
+      extraBatch.update(doc(db, 'faenas_detalle', c.id), buildCarcassPatch(c));
+    });
+    await extraBatch.commit();
+  }
 
   // Write-Through Cache to Dexie for Clientes
   if (isNewClient) {
@@ -433,23 +768,31 @@ export async function executeUnifiedDispatch(db, uid, {
   }
 
   // Write-Through Cache to Dexie for Carcasses
-  for (const c of carcassesToUpdate) {
-    const existing = await localDb.faenas_detalle.get(c.id);
-    if (existing) {
-      await localDb.faenas_detalle.put({
-        ...existing,
-        status: 'DISPATCHED',
-        destination: destName,
-        dispatchDate: now,
-        movements: c.movements,
-        updatedAt: now,
-        deleteAt: deleteAt
-      });
+  if (carcassList.length > 0) {
+    const existingMap = new Map(
+      (await localDb.faenas_detalle.bulkGet(carcassList.map(c => c.id)))
+        .filter(Boolean)
+        .map(item => [item.id, item])
+    );
+    const toPut = [];
+    for (const c of carcassList) {
+      const existing = existingMap.get(c.id);
+      if (existing) {
+        toPut.push({
+          ...existing,
+          ...buildCarcassPatch(c)
+        });
+      }
+    }
+    if (toPut.length > 0) {
+      await localDb.faenas_detalle.bulkPut(toPut);
     }
   }
 
   invalidateRecentDispatchedCache();
-  invalidateClientCache(); // Invalidate clients cache since we may have added a new client
+  invalidateTransactionsCache();
+  invalidateClientCache();
+  notifyStockUpdated();
 }
 
 /** Update category and history comments of a specific carcass item */
@@ -474,6 +817,7 @@ export async function updateFaenaCategory(db, id, category, comments) {
   }
 
   invalidateRecentDispatchedCache();
+  notifyStockUpdated();
 }
 
 /**
@@ -481,16 +825,16 @@ export async function updateFaenaCategory(db, id, category, comments) {
  */
 export async function updateCarcassDestination(db, uid, carcassId, newDestination, newPrice) {
   const carcass = await localDb.faenas_detalle.get(carcassId);
-  if (!carcass) throw new Error("No se encontró la res en la base de datos local.");
+  if (!carcass) throw new Error('No se encontró la res en la base de datos local.');
 
   const oldDestination = carcass.destination;
-  if (!oldDestination) throw new Error("Esta res no tiene un destino previo registrado.");
+  if (!oldDestination) throw new Error('Esta res no tiene un destino previo registrado.');
 
   const localClients = await localDb.clientes.toArray();
-  
+
   // Find IDs for old and new clients
   const oldClient = localClients.find(c => c.name.toLowerCase() === oldDestination.toLowerCase());
-  const oldClientId = oldClient ? oldClient.id : null;
+  const oldClientId = carcass.destinationClientId || (oldClient ? oldClient.id : null);
 
   const matchedNewClient = localClients.find(c => c.name.toLowerCase() === newDestination.toLowerCase());
   const newClientId = matchedNewClient ? matchedNewClient.id : `CUST_${Date.now()}`;
@@ -501,7 +845,7 @@ export async function updateCarcassDestination(db, uid, carcassId, newDestinatio
   const transColl = collection(db, 'transactions');
 
   if (oldClientId) {
-    const q = query(transColl, where("clientId", "==", oldClientId), where("type", "==", "DEBT"));
+    const q = query(transColl, where('clientId', '==', oldClientId), where('type', '==', 'DEBT'));
     const txSnapshot = await getDocs(q);
     for (const docSnap of txSnapshot.docs) {
       const tx = docSnap.data();
@@ -538,12 +882,11 @@ export async function updateCarcassDestination(db, uid, carcassId, newDestinatio
 
   if (originalTx) {
     const remainingBreakout = (originalTx.breakout || []).filter(item => item.id !== carcassId);
-    
+
     if (remainingBreakout.length > 0) {
-      // Split transaction: Reduce original, create new one
       const oldItemTotal = (originalTx.breakout || []).find(item => item.id === carcassId)?.total || 0;
       const newOldAmount = Math.max(0, (originalTx.amount || 0) - oldItemTotal);
-      
+
       const originalTxRef = doc(db, 'transactions', originalTx.id);
       batch.update(originalTxRef, {
         amount: newOldAmount,
@@ -551,7 +894,6 @@ export async function updateCarcassDestination(db, uid, carcassId, newDestinatio
         updatedAt: now
       });
 
-      // Create new transaction for the new client
       const newTxRef = doc(transColl);
       batch.set(newTxRef, {
         clientId: newClientId,
@@ -564,7 +906,6 @@ export async function updateCarcassDestination(db, uid, carcassId, newDestinatio
         updatedAt: now
       });
     } else {
-      // Only item: Re-assign entire transaction to the new client
       const originalTxRef = doc(db, 'transactions', originalTx.id);
       batch.update(originalTxRef, {
         clientId: newClientId,
@@ -575,7 +916,6 @@ export async function updateCarcassDestination(db, uid, carcassId, newDestinatio
       });
     }
   } else {
-    // No original transaction found: Just create a new one
     const newTxRef = doc(transColl);
     batch.set(newTxRef, {
       clientId: newClientId,
@@ -597,11 +937,14 @@ export async function updateCarcassDestination(db, uid, carcassId, newDestinatio
     from: oldDestination,
     to: newDestination,
     date: now,
+    timestamp: now,
     price: newPrice
   });
 
   const carcassUpdate = {
     destination: newDestination,
+    destinationClientId: newClientId,
+    dispatchPrice: Number(newPrice) || carcass.dispatchPrice || null,
     movements: updatedMovements,
     updatedAt: now
   };
@@ -609,7 +952,6 @@ export async function updateCarcassDestination(db, uid, carcassId, newDestinatio
 
   await batch.commit();
 
-  // Write-Through to Dexie for New Client if added
   if (isNewNewClient) {
     await localDb.clientes.put({
       id: newClientId,
@@ -620,13 +962,13 @@ export async function updateCarcassDestination(db, uid, carcassId, newDestinatio
     });
   }
 
-  // Write-Through to Dexie for carcass
   await localDb.faenas_detalle.put({
     ...carcass,
     ...carcassUpdate
   });
 
-  _invalidateCached('transactions:all');
+  invalidateTransactionsCache();
   invalidateClientCache();
   invalidateRecentDispatchedCache();
+  notifyStockUpdated();
 }

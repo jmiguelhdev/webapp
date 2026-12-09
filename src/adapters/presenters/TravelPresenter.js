@@ -736,7 +736,7 @@ export class TravelPresenter {
         ]);
         this.categoryPricesCache = catsRes || {};
         this.stockItemsCache = allFaenaData.filter(f => f.status === 'AVAILABLE');
-        this.historyItemsCache = allFaenaData.filter(f => f.status === 'DISPATCHED');
+        this.historyItemsCache = allFaenaData.filter(f => f.status === 'DISPATCHED' || f.status === 'RECEIVED');
         this.clientsCache = await this.clientRepository.getClients();
       } catch (e) {
         console.error("Error loading dashboard extended data:", e);

@@ -1,4 +1,10 @@
 import { el } from '../../../frameworks/utils/dom.js';
+import { escapeHtml } from './DashboardSalidasSection.js';
+import {
+  DEFAULT_MARK_CONSUMED_REASON,
+  getCarcassStatusMeta,
+  isDispatchedLikeStatus
+} from '../../../domain/utils/faenaSyncHelpers.js';
 
 /**
  * Reproduce pitidos agradables o de advertencia utilizando la API Web Audio de forma nativa.
@@ -270,81 +276,112 @@ export function showMovementsHistoryModal(item) {
     });
   }
 
-  // 2. Movimientos de Cámara, Despacho, Tipificación y Borradores
+  // 2. Movimientos de Cámara, Despacho, Tipificación, Borradores y Consumo Histórico
   (item.movements || []).forEach(m => {
+    const movTs = Number(m.date || m.timestamp || 0);
+    const movDateStr = movTs > 0 ? new Date(movTs).toLocaleString() : 'N/A';
+
     if (m.type === 'DESTINATION') {
       events.push({
         title: '🔄 Reasignación de Destino',
-        desc: `Destino cambiado de <strong>"${m.from}"</strong> a <strong>"${m.to}"</strong><br>Precio: $${m.price}/kg | Total: $${(item.kg * m.price).toLocaleString(undefined, { maximumFractionDigits: 0 })}`,
-        date: m.date,
-        dateStr: new Date(m.date).toLocaleString()
+        desc: `Destino cambiado de <strong>"${escapeHtml(m.from)}"</strong> a <strong>"${escapeHtml(m.to)}"</strong><br>Precio: $${m.price}/kg | Total: $${(item.kg * m.price).toLocaleString(undefined, { maximumFractionDigits: 0 })}`,
+        date: movTs,
+        dateStr: movDateStr
       });
     } else if (m.type === 'DISPATCH' || m.type === 'CONFIRMACION_DESPACHO') {
       const priceText = m.price ? `<br>Precio: $${m.price}/kg | Total: $${(item.kg * m.price).toLocaleString(undefined, { maximumFractionDigits: 0 })}` : '';
       events.push({
         title: '🚚 Salida / Despacho',
-        desc: `Despachado a <strong>"${m.to || item.destination || 'Destino'}"</strong>${priceText}`,
-        date: m.date,
-        dateStr: new Date(m.date).toLocaleString()
+        desc: `Despachado a <strong>"${escapeHtml(m.to || item.destination || 'Destino')}"</strong>${priceText}`,
+        date: movTs,
+        dateStr: movDateStr
+      });
+    } else if (m.type === 'CONSUMO_HISTORICO') {
+      events.push({
+        title: '✅ Consumo Histórico (Sin Despacho)',
+        desc: escapeHtml(m.description || 'Marcada como consumida sin despacho ni impacto en cuenta corriente.'),
+        date: movTs,
+        dateStr: movDateStr
+      });
+    } else if (m.type === 'RECEPCION_SUCURSAL') {
+      events.push({
+        title: '🏪 Recepción en Sucursal',
+        desc: escapeHtml(m.description || `Recibida en sucursal "${m.destination || m.to || item.destinationButcheryName || item.destination || ''}".`),
+        date: movTs,
+        dateStr: movDateStr
+      });
+    } else if (m.type === 'DESPOSTE') {
+      events.push({
+        title: '🔪 Desposte / Transformación',
+        desc: escapeHtml(m.description || 'Media res transformada / despostada.'),
+        date: movTs,
+        dateStr: movDateStr
+      });
+    } else if (m.type === 'DECOMISO') {
+      events.push({
+        title: '⛔ Decomiso',
+        desc: escapeHtml(m.description || 'Media res decomisada.'),
+        date: movTs,
+        dateStr: movDateStr
       });
     } else if (m.type === 'TIPIFICACION') {
       events.push({
         title: '🏷️ Tipificación de Categoría',
-        desc: m.description || `Categoría actualizada a <strong>"${m.to || item.standardizedCategory || ''}"</strong>`,
-        date: m.date,
-        dateStr: new Date(m.date).toLocaleString()
+        desc: escapeHtml(m.description || `Categoría actualizada a "${m.to || item.standardizedCategory || ''}"`),
+        date: movTs,
+        dateStr: movDateStr
       });
     } else if (m.type === 'PREPARACION_BORRADOR') {
       events.push({
         title: '📋 Preparación de Despacho',
-        desc: m.description || `Asignada a borrador de despacho para <strong>"${m.to || item.destination || ''}"</strong>`,
-        date: m.date,
-        dateStr: new Date(m.date).toLocaleString()
+        desc: escapeHtml(m.description || `Asignada a borrador de despacho para "${m.to || item.destination || ''}"`),
+        date: movTs,
+        dateStr: movDateStr
       });
     } else if (m.type === 'ANULACION_DESPACHO' || m.type === 'REVERSION_DESPACHO') {
       events.push({
         title: '↩️ Anulación de Despacho',
-        desc: m.description || `Despacho anulado. Restituida a stock disponible.`,
-        date: m.date,
-        dateStr: new Date(m.date).toLocaleString()
+        desc: escapeHtml(m.description || 'Despacho anulado. Restituida a stock disponible.'),
+        date: movTs,
+        dateStr: movDateStr
       });
     } else if (m.type === 'EDICION_DESPACHO') {
       events.push({
         title: '✏️ Edición de Despacho',
-        desc: m.description || `Despacho modificado.`,
-        date: m.date,
-        dateStr: new Date(m.date).toLocaleString()
+        desc: escapeHtml(m.description || 'Despacho modificado.'),
+        date: movTs,
+        dateStr: movDateStr
       });
     } else if (m.type === 'CANCELACION_BORRADOR') {
       events.push({
         title: '❌ Cancelación de Borrador',
-        desc: m.description || `Retirada del borrador de despacho. Vuelve a stock disponible.`,
-        date: m.date,
-        dateStr: new Date(m.date).toLocaleString()
+        desc: escapeHtml(m.description || 'Retirada del borrador de despacho. Vuelve a stock disponible.'),
+        date: movTs,
+        dateStr: movDateStr
       });
     } else if (m.type === 'INGRESO_FAENA') {
       events.push({
         title: '🟢 Ingreso a Frigorífico',
-        desc: m.description || `Tropa: ${item.tropa} | Garrón: #${item.garron} | Categoría: ${item.standardizedCategory || item.category} | Peso: ${item.kg.toFixed(1)} kg`,
-        date: m.date,
-        dateStr: new Date(m.date).toLocaleString()
+        desc: escapeHtml(m.description || `Tropa: ${item.tropa} | Garrón: #${item.garron} | Categoría: ${item.standardizedCategory || item.category} | Peso: ${item.kg.toFixed(1)} kg`),
+        date: movTs,
+        dateStr: movDateStr
       });
     } else {
       events.push({
         title: '❄️ Movimiento de Cámara',
-        desc: `Trasladado de <strong>"${m.from || 'Sin Asignar'}"</strong> a <strong>"${m.to}"</strong>`,
-        date: m.date,
-        dateStr: new Date(m.date).toLocaleString()
+        desc: `Trasladado de <strong>"${escapeHtml(m.from || 'Sin Asignar')}"</strong> a <strong>"${escapeHtml(m.to || 'Cámara')}"</strong>`,
+        date: movTs,
+        dateStr: movDateStr
       });
     }
   });
 
   // Retrocompatibilidad
-  const hasDispatchEvent = (item.movements || []).some(m => m.type === 'DISPATCH' || m.type === 'DESTINATION');
-  if (item.status === 'DISPATCHED' && !hasDispatchEvent) {
+  const hasDispatchEvent = (item.movements || []).some(m => m.type === 'DISPATCH' || m.type === 'DESTINATION' || m.type === 'CONFIRMACION_DESPACHO');
+  if (isDispatchedLikeStatus(item.status) && !hasDispatchEvent) {
     events.push({
       title: '🚚 Salida / Despacho (Original)',
-      desc: `Despachado a <strong>"${item.destination || 'Sin Destino'}"</strong>`,
+      desc: `Despachado a <strong>"${escapeHtml(item.destination || 'Sin Destino')}"</strong>`,
       date: item.dispatchDate || Date.now(),
       dateStr: item.dispatchDate ? new Date(item.dispatchDate).toLocaleString() : 'N/A'
     });
@@ -353,14 +390,15 @@ export function showMovementsHistoryModal(item) {
   events.sort((a, b) => a.date - b.date);
 
   const categoryDisplay = item.standardizedCategory || item.category || 'OTRO';
+  const statusMeta = getCarcassStatusMeta(item.status);
   modal.innerHTML = `
     <h3 style="margin-top: 0; margin-bottom: 1rem; color: var(--primary); display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
-      🕒 Historial de Movimientos - Garrón #${item.garron} <span style="font-size: 0.9rem; padding: 0.2rem 0.6rem; border-radius: 12px; background: rgba(239, 68, 68, 0.15); color: #ef4444; border: 1px solid rgba(239, 68, 68, 0.3); font-weight: 700; margin-left: 0.5rem;">${categoryDisplay}</span>
+      🕒 Historial de Movimientos - Garrón #${escapeHtml(item.garron)} <span style="font-size: 0.9rem; padding: 0.2rem 0.6rem; border-radius: 12px; background: rgba(239, 68, 68, 0.15); color: #ef4444; border: 1px solid rgba(239, 68, 68, 0.3); font-weight: 700; margin-left: 0.5rem;">${escapeHtml(categoryDisplay)}</span>
     </h3>
-    <div style="background: rgba(255,255,255,0.03); border: 1px solid var(--border); padding: 0.75rem 1rem; border-radius: 10px; margin-bottom: 1.25rem; font-size: 0.85rem; display: flex; justify-content: space-between; align-items: center;">
-      <div><strong>Tropa:</strong> ${item.tropa}</div>
-      <div><strong>Kilos:</strong> ${item.kg.toFixed(1)} kg</div>
-      <div><strong>Estado:</strong> <span style="text-transform: capitalize; color: ${item.status === 'AVAILABLE' ? '#10b981' : '#ef4444'}; font-weight: bold;">${item.status === 'AVAILABLE' ? 'En Stock' : 'Despachado'}</span></div>
+    <div style="background: rgba(255,255,255,0.03); border: 1px solid var(--border); padding: 0.75rem 1rem; border-radius: 10px; margin-bottom: 1.25rem; font-size: 0.85rem; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem;">
+      <div><strong>Tropa:</strong> ${escapeHtml(item.tropa)}</div>
+      <div><strong>Kilos:</strong> ${(Number(item.kg) || 0).toFixed(1)} kg</div>
+      <div><strong>Estado:</strong> <span style="padding: 0.15rem 0.5rem; border-radius: 999px; background: ${statusMeta.bg}; color: ${statusMeta.color}; font-weight: 700;">${escapeHtml(statusMeta.label)}</span></div>
     </div>
     <div style="flex: 1; overflow-y: auto; padding-right: 0.5rem; margin-bottom: 1.5rem;">
       <div class="timeline-container" style="position: relative; padding-left: 24px; border-left: 2px solid var(--border); margin-left: 8px;">
@@ -487,39 +525,207 @@ export function openChangeDestinationModal(item, clientsList, onConfirm) {
 }
 
 /**
-
- * Renderiza la pantalla principal del panel de control de faena, stock e inventario.
- * 
- * Gestiona dinámicamente cuatro pestañas primarias (STOCK, DRAFTS, HISTORY, ACHURAS) y
- * delega en `faenaStockSummary` la visualización de estadísticas agregadas, desgloses por
- * categoría de despacho estimulado e importes agregados.
- *
- * @param {HTMLElement} container - Elemento contenedor padre donde se inyectará el módulo.
- * @param {Object} options - Parámetros de configuración, callbacks de negocio y resumen financiero del dominio.
- * @param {Object} options.state - Parámetros de estado actual inyectados desde el presentador.
- * @param {Array<Object>} options.stockItems - Colección de piezas en stock filtradas.
- * @param {Array<Object>} options.draftItems - Colección de preparaciones en borrador.
- * @param {Array<Object>} options.historyItems - Colección de despachos históricos realizados.
- * @param {Array<string>} options.allTropas - Catálogo de números de tropas de origen registrados en la sesión.
- * @param {Array<string>} options.finishedTropas - Catálogo de números de tropas cuyos garrones fueron despachados.
- * @param {Object} options.faenaStockSummary - Resumen consolidado e instanciado de la entidad de dominio FaenaStock.
- * @param {Function} options.onTabSwitch - Callback al alternar entre pestañas de visualización.
- * @param {Function} options.onToggleSelection - Callback al marcar o desmarcar una pieza en stock.
- * @param {Function} options.onSelectAll - Callback para marcar todo el stock visible a la vez.
- * @param {Function} options.onClearSelection - Callback para reestablecer la selección de despacho.
- * @param {Function} options.onDestinationInput - Callback gatillado al escribir el nombre del cliente destino.
- * @param {Function} options.onDispatch - Callback para confirmar el despacho definitivo.
- * @param {Function} options.onFilterChange - Callback disparado al refinar filtros de auditoría histórica.
- * @param {Function} options.onToggleSort - Callback para invertir el ordenamiento por número de garrón.
- * @param {Function} options.onStockSearch - Callback disparado al tipear en el input de búsqueda de stock.
- * @param {Function} options.onCategoryChange - Callback para cambiar el filtro global por categoría.
- * @param {Function} options.onTropaChange - Callback para filtrar la grilla según una tropa en particular.
- * @param {Function} [options.onCategoryPriceInput] - Callback para actualizar estimaciones de precios de despacho.
- * @param {Function} [options.onMoveToCamara] - Callback para trasladar los garrones seleccionados a otra cámara frigorífica.
- * @param {Function} [options.onConfirmDraft] - Callback para importar un borrador preparado a la grilla de salida del administrador.
- * @param {Function} [options.onRevertDraft] - Callback para disolver una preparación y reintegrarla al stock.
- * @param {Array<Object>} [options.clients] - Lista global de clientes registrados en base de datos.
- * @param {Array<Object|string>} [options.camarasList] - Lista de cámaras de frío cargadas.
- * @param {Object} [options.camaraOccupancy] - Ocupación numérica actual por cámara.
- * @param {number} [options.unassignedCount] - Cantidad de reses huérfanas sin cámara.
+ * Abre modal para marcar medias reses disponibles como CONSUMED sin despacho ni deuda en cuenta corriente
+ * (paridad con el flujo "Marcar como Consumidas" de Fabrica KMP).
  */
+export function openMarkConsumedModal({
+  items = [],
+  totalKg = 0,
+  defaultReason = DEFAULT_MARK_CONSUMED_REASON,
+  onConfirm
+}) {
+  const overlay = el('div', {
+    classes: ['modal-overlay'],
+    style: 'position: fixed; inset: 0; z-index: 9999; background: rgba(0,0,0,0.85); backdrop-filter: blur(8px); display: flex; align-items: center; justify-content: center; padding: 1rem; overflow-y: auto;'
+  });
+  const modal = el('div', {
+    classes: ['modal'],
+    style: 'background: var(--modal-bg, #16171d); max-width: 480px; width: 100%; padding: 2rem; position: relative; border: 1px solid var(--border); border-radius: 20px; box-shadow: 0 20px 50px rgba(0,0,0,0.65); margin: auto;'
+  });
+
+  const tropas = Array.from(new Set(items.map(i => String(i.tropa || '')).filter(Boolean)));
+  const tropasText = tropas.length <= 4 ? tropas.map(t => `Tr. ${t}`).join(', ') : `${tropas.length} tropas distintas`;
+
+  modal.innerHTML = `
+    <h3 style="margin-top: 0; margin-bottom: 0.75rem; color: #f59e0b; display: flex; align-items: center; gap: 0.5rem;">
+      ✓ Marcar como Consumidas
+    </h3>
+    <div style="background: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.35); border-radius: 12px; padding: 0.85rem 1rem; margin-bottom: 1.25rem; font-size: 0.86rem; color: #fbbf24; line-height: 1.45;">
+      <strong>Sin impacto comercial ni contable:</strong> No se generará despacho, remito ni movimiento en cuenta corriente. Las piezas seleccionadas pasarán a estado <em>Consumida (Histórico)</em> y saldrán del stock disponible.
+    </div>
+    <div style="background: rgba(255,255,255,0.03); border: 1px solid var(--border); border-radius: 10px; padding: 0.85rem 1rem; margin-bottom: 1.25rem; font-size: 0.88rem; display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem;">
+      <div><span style="color: var(--text-muted);">Piezas:</span> <strong>${items.length} medias reses</strong></div>
+      <div><span style="color: var(--text-muted);">Peso total:</span> <strong style="color: #10b981;">${totalKg.toFixed(1)} kg</strong></div>
+      <div style="grid-column: 1 / -1;"><span style="color: var(--text-muted);">Tropas:</span> <strong>${escapeHtml(tropasText || '-')}</strong></div>
+    </div>
+    <div style="margin-bottom: 1.5rem;">
+      <label for="consumed-reason-input" style="display: block; font-size: 0.85rem; color: var(--text-muted); margin-bottom: 0.5rem;">Motivo / Observación de auditoría</label>
+      <textarea id="consumed-reason-input" style="width: 100%; height: 84px; padding: 0.75rem; border-radius: 10px; border: 1px solid var(--border); background: rgba(255,255,255,0.05); color: var(--text-main); font-size: 0.92rem; resize: none; box-sizing: border-box;">${escapeHtml(defaultReason)}</textarea>
+    </div>
+    <div style="display: flex; gap: 0.75rem; justify-content: flex-end;">
+      <button id="consumed-cancel-btn" class="btn-outline" style="padding: 0.65rem 1.2rem; border-radius: 10px; cursor: pointer;">Cancelar</button>
+      <button id="consumed-confirm-btn" class="btn-primary" style="padding: 0.65rem 1.3rem; border-radius: 10px; background: #d97706; color: #fff; border: none; cursor: pointer; font-weight: 700;">Confirmar Consumidas</button>
+    </div>
+  `;
+
+  overlay.appendChild(modal);
+  document.body.appendChild(overlay);
+
+  const reasonInput = modal.querySelector('#consumed-reason-input');
+  const close = () => overlay.remove();
+
+  modal.querySelector('#consumed-cancel-btn').onclick = close;
+  overlay.onclick = (e) => { if (e.target === overlay) close(); };
+
+  modal.querySelector('#consumed-confirm-btn').onclick = () => {
+    const reason = reasonInput.value.trim() || DEFAULT_MARK_CONSUMED_REASON;
+    close();
+    if (typeof onConfirm === 'function') onConfirm(reason);
+  };
+}
+
+/**
+ * Abre modal para marcar lotes de achuras como consumidos sin despacho ni cuenta corriente.
+ */
+export function openMarkAchurasConsumedModal({
+  lots = [],
+  totalJuegos = 0,
+  defaultReason = DEFAULT_MARK_CONSUMED_REASON,
+  onConfirm
+}) {
+  const overlay = el('div', {
+    classes: ['modal-overlay'],
+    style: 'position: fixed; inset: 0; z-index: 9999; background: rgba(0,0,0,0.85); backdrop-filter: blur(8px); display: flex; align-items: center; justify-content: center; padding: 1rem; overflow-y: auto;'
+  });
+  const modal = el('div', {
+    classes: ['modal'],
+    style: 'background: var(--modal-bg, #16171d); max-width: 460px; width: 100%; padding: 2rem; position: relative; border: 1px solid var(--border); border-radius: 20px; box-shadow: 0 20px 50px rgba(0,0,0,0.65); margin: auto;'
+  });
+
+  const tropas = lots.map(l => `Tr. ${l.tropa} (${l.availableQuantity})`).slice(0, 6).join(', ');
+  const extraCount = lots.length > 6 ? ` y ${lots.length - 6} más` : '';
+
+  modal.innerHTML = `
+    <h3 style="margin-top: 0; margin-bottom: 0.75rem; color: #f59e0b;">✓ Marcar Achuras como Consumidas</h3>
+    <div style="background: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.35); border-radius: 12px; padding: 0.85rem 1rem; margin-bottom: 1.25rem; font-size: 0.86rem; color: #fbbf24; line-height: 1.45;">
+      <strong>Sin impacto en cuenta corriente:</strong> Los lotes seleccionados pasarán a stock disponible <strong>0</strong> sin registrar despacho ni deuda de cliente.
+    </div>
+    <div style="background: rgba(255,255,255,0.03); border: 1px solid var(--border); border-radius: 10px; padding: 0.85rem 1rem; margin-bottom: 1.25rem; font-size: 0.88rem; line-height: 1.5;">
+      <div><span style="color: var(--text-muted);">Lotes:</span> <strong>${lots.length}</strong> | <span style="color: var(--text-muted);">Juegos a depurar:</span> <strong style="color: #10b981;">${totalJuegos}</strong></div>
+      <div style="font-size: 0.82rem; color: var(--text-muted); margin-top: 0.25rem;">${escapeHtml(tropas)}${escapeHtml(extraCount)}</div>
+    </div>
+    <div style="margin-bottom: 1.5rem;">
+      <label for="ach-consumed-reason" style="display: block; font-size: 0.85rem; color: var(--text-muted); margin-bottom: 0.5rem;">Motivo</label>
+      <input type="text" id="ach-consumed-reason" class="form-input" style="width: 100%; box-sizing: border-box;" value="${escapeHtml(defaultReason)}">
+    </div>
+    <div style="display: flex; gap: 0.75rem; justify-content: flex-end;">
+      <button id="ach-consumed-cancel" class="btn-outline" style="padding: 0.65rem 1.2rem; border-radius: 10px; cursor: pointer;">Cancelar</button>
+      <button id="ach-consumed-confirm" class="btn-primary" style="padding: 0.65rem 1.3rem; border-radius: 10px; background: #d97706; color: #fff; border: none; cursor: pointer; font-weight: 700;">Confirmar</button>
+    </div>
+  `;
+
+  overlay.appendChild(modal);
+  document.body.appendChild(overlay);
+
+  const reasonInput = modal.querySelector('#ach-consumed-reason');
+  const close = () => overlay.remove();
+
+  modal.querySelector('#ach-consumed-cancel').onclick = close;
+  overlay.onclick = (e) => { if (e.target === overlay) close(); };
+  modal.querySelector('#ach-consumed-confirm').onclick = () => {
+    const reason = reasonInput.value.trim() || DEFAULT_MARK_CONSUMED_REASON;
+    close();
+    if (typeof onConfirm === 'function') onConfirm(reason);
+  };
+}
+
+/**
+ * Abre modal con validación de PIN Maestro para anular un despacho confirmado (DISPATCHED -> AVAILABLE).
+ */
+export function openRevertDispatchModal({ item, onVerifyPin, onConfirm }) {
+  const overlay = el('div', {
+    classes: ['modal-overlay'],
+    style: 'position: fixed; inset: 0; z-index: 9999; background: rgba(0,0,0,0.85); backdrop-filter: blur(8px); display: flex; align-items: center; justify-content: center; padding: 1rem; overflow-y: auto;'
+  });
+  const modal = el('div', {
+    classes: ['modal'],
+    style: 'background: var(--modal-bg, #16171d); max-width: 470px; width: 100%; padding: 2rem; position: relative; border: 1px solid var(--border); border-radius: 20px; box-shadow: 0 20px 50px rgba(0,0,0,0.65); margin: auto;'
+  });
+
+  modal.innerHTML = `
+    <h3 style="margin-top: 0; margin-bottom: 0.75rem; color: #ef4444;">↩️ Anular Despacho - Garrón #${escapeHtml(item.garron)}</h3>
+    <div style="background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.35); border-radius: 12px; padding: 0.85rem 1rem; margin-bottom: 1.25rem; font-size: 0.85rem; color: #fca5a5; line-height: 1.45;">
+      La media res volverá a <strong>Stock Disponible</strong> y, si corresponde, se registrará automáticamente un ajuste de devolución en la cuenta corriente de <strong>${escapeHtml(item.destination || 'Cliente')}</strong>.
+    </div>
+    <div style="background: rgba(255,255,255,0.03); border: 1px solid var(--border); border-radius: 10px; padding: 0.85rem 1rem; margin-bottom: 1.25rem; font-size: 0.88rem; line-height: 1.5;">
+      <div><strong>Tropa:</strong> ${escapeHtml(item.tropa)} | <strong>Peso:</strong> ${(Number(item.kg) || 0).toFixed(1)} kg</div>
+      <div><strong>Categoría:</strong> ${escapeHtml(item.standardizedCategory || item.category || 'OTRO')}</div>
+      <div><strong>Destino actual:</strong> ${escapeHtml(item.destination || 'Sin Destino')}</div>
+    </div>
+    <div style="margin-bottom: 1rem;">
+      <label for="revert-pin-input" style="display: block; font-size: 0.85rem; color: var(--text-muted); margin-bottom: 0.4rem;">PIN Maestro de Autorización</label>
+      <input type="password" id="revert-pin-input" class="form-input" style="width: 100%; box-sizing: border-box;" placeholder="Ingrese PIN maestro..." autocomplete="off">
+    </div>
+    <div style="margin-bottom: 1rem;">
+      <label for="revert-reason-input" style="display: block; font-size: 0.85rem; color: var(--text-muted); margin-bottom: 0.4rem;">Motivo de Anulación (obligatorio)</label>
+      <textarea id="revert-reason-input" style="width: 100%; height: 80px; padding: 0.75rem; border-radius: 10px; border: 1px solid var(--border); background: rgba(255,255,255,0.05); color: var(--text-main); font-size: 0.9rem; resize: none; box-sizing: border-box;" placeholder="Ej: Error al escanear garrón / Cliente canceló entrega..."></textarea>
+    </div>
+    <div id="revert-error-msg" style="display: none; color: #f87171; font-size: 0.85rem; margin-bottom: 1rem; font-weight: 600;"></div>
+    <div style="display: flex; gap: 0.75rem; justify-content: flex-end;">
+      <button id="revert-cancel-btn" class="btn-outline" style="padding: 0.65rem 1.2rem; border-radius: 10px; cursor: pointer;">Cancelar</button>
+      <button id="revert-confirm-btn" class="btn-primary" style="padding: 0.65rem 1.3rem; border-radius: 10px; background: #ef4444; color: #fff; border: none; cursor: pointer; font-weight: 700;">Anular Despacho</button>
+    </div>
+  `;
+
+  overlay.appendChild(modal);
+  document.body.appendChild(overlay);
+
+  const pinInput = modal.querySelector('#revert-pin-input');
+  const reasonInput = modal.querySelector('#revert-reason-input');
+  const errorEl = modal.querySelector('#revert-error-msg');
+  const confirmBtn = modal.querySelector('#revert-confirm-btn');
+  const close = () => overlay.remove();
+
+  const showError = (msg) => {
+    errorEl.textContent = msg;
+    errorEl.style.display = 'block';
+  };
+
+  modal.querySelector('#revert-cancel-btn').onclick = close;
+  overlay.onclick = (e) => { if (e.target === overlay) close(); };
+
+  confirmBtn.onclick = async () => {
+    errorEl.style.display = 'none';
+    const pin = pinInput.value.trim();
+    const reason = reasonInput.value.trim();
+    if (!pin) {
+      showError('Debe ingresar el PIN maestro.');
+      pinInput.focus();
+      return;
+    }
+    if (!reason) {
+      showError('Debe indicar el motivo de la anulación.');
+      reasonInput.focus();
+      return;
+    }
+
+    confirmBtn.disabled = true;
+    confirmBtn.textContent = 'Verificando...';
+    try {
+      const valid = typeof onVerifyPin === 'function' ? await onVerifyPin(pin) : true;
+      if (!valid) {
+        showError('PIN maestro incorrecto.');
+        confirmBtn.disabled = false;
+        confirmBtn.textContent = 'Anular Despacho';
+        pinInput.focus();
+        return;
+      }
+      close();
+      if (typeof onConfirm === 'function') onConfirm(item, reason);
+    } catch (e) {
+      showError(e?.message || 'Error al verificar PIN.');
+      confirmBtn.disabled = false;
+      confirmBtn.textContent = 'Anular Despacho';
+    }
+  };
+}

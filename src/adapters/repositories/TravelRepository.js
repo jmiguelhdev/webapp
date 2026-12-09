@@ -90,8 +90,7 @@ export class FirebaseTravelRepository {
     const updateData = {
       status: 'DISPATCHED',
       destination,
-      dispatchDate: Date.now(),
-      deleteAt: new Date(Date.now() + 90 * 24 * 60 * 60 * 1000) // TTL cleanup in 90 days
+      dispatchDate: Date.now()
     };
     await faenaApi.updateFaenasStatus(db, uid, recordIds, updateData);
   }
@@ -220,5 +219,41 @@ export class FirebaseTravelRepository {
    */
   async updateCarcassDestination(uid, carcassId, newDestination, newPrice) {
     await faenaApi.updateCarcassDestination(db, uid, carcassId, newDestination, newPrice);
+  }
+
+  /**
+   * Marca medias reses disponibles como CONSUMED sin generar despacho ni deuda en cuenta corriente.
+   * @param {string} uid - Identificador de usuario.
+   * @param {Array<Object>} carcasses - Lista de medias reses seleccionadas.
+   * @param {string} reason - Motivo de la depuración.
+   * @param {string} [operatorName='Administrador'] - Operador que ejecuta la acción.
+   * @returns {Promise<{consumedCount: number, reason?: string}>}
+   */
+  async markCarcassesAsConsumed(uid, carcasses, reason, operatorName = 'Administrador') {
+    return faenaApi.markCarcassesAsConsumed(db, uid, carcasses, reason, operatorName);
+  }
+
+  /**
+   * Marca lotes de achuras disponibles como consumidos (availableQuantity = 0) sin generar deuda.
+   * @param {string} uid - Identificador de usuario.
+   * @param {Array<Object>} achurasLots - Lista de lotes de achuras seleccionados.
+   * @param {string} reason - Motivo de la depuración.
+   * @returns {Promise<{consumedLotsCount: number, totalJuegos: number, reason?: string}>}
+   */
+  async markAchurasAsConsumed(uid, achurasLots, reason) {
+    return faenaApi.markAchurasAsConsumed(db, uid, achurasLots, reason);
+  }
+
+  /**
+   * Anula despachos confirmados (estado DISPATCHED), restituyendo stock a AVAILABLE y emitiendo
+   * el ajuste (PAYMENT) en la cuenta corriente del cliente si corresponde.
+   * @param {string} uid - Identificador de usuario.
+   * @param {Array<Object>} carcasses - Medias reses a anular.
+   * @param {string} reason - Motivo obligatorio de anulación.
+   * @param {string} [operatorName='Administrador'] - Operador que autoriza la anulación.
+   * @returns {Promise<{revertedCount: number, refundsCreated: number}>}
+   */
+  async revertDispatchedCarcasses(uid, carcasses, reason, operatorName = 'Administrador') {
+    return faenaApi.revertDispatchedCarcasses(db, uid, carcasses, reason, operatorName);
   }
 }

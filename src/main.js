@@ -413,21 +413,21 @@ onAuthStateChanged(auth, async (user) => {
     const startView = 'dashboard';
     navigateTo(startView);
     
-    // Auto-load main data and start delta auto sync
+    // Auto-load main data and start delta auto sync (sin listener global onSnapshot)
     travelPresenter.loadTravels(SHARED_DATA_SOURCE_UID);
-    SyncService.startAutoSync(SHARED_DATA_SOURCE_UID);
-    faenaApi.initActiveFaenasListener(db, SHARED_DATA_SOURCE_UID);
+    SyncService.startAutoSync(SHARED_DATA_SOURCE_UID, () => currentActiveView);
   } else {
     currentUser = null;
+    SyncService.stopAutoSync();
     faenaApi.stopActiveFaenasListener();
     showPublicWelcome();
   }
 });
 
-// Refresh UI when real-time stock updates occur (instant, reactive, silent)
+// Refresh UI when local/cloud stock updates occur (instant, reactive, silent)
 window.addEventListener('app:stock-updated', () => {
-  console.log("[StockEvent] Real-time stock change detected. Auto-refreshing views...");
-  const activeView = kmpSidebar ? kmpSidebar.getAttribute('active') : 'dashboard';
+  console.log("[StockEvent] Stock change detected. Auto-refreshing views...");
+  const activeView = kmpSidebar ? kmpSidebar.getAttribute('active') : currentActiveView;
   if (activeView === 'consumption') {
     consumptionPresenter.loadFaenas(SHARED_DATA_SOURCE_UID, true);
   } else if (activeView === 'dashboard') {
@@ -439,7 +439,8 @@ window.addEventListener('app:stock-updated', () => {
 // Refresh UI when background sync completes (silent mode: no loading spinner to avoid screen flicker)
 window.addEventListener('app:sync-completed', (e) => {
   const syncedCount = e.detail?.syncedCount ?? 0;
-  if (syncedCount === 0) {
+  const configUpdated = Boolean(e.detail?.configUpdated);
+  if (syncedCount === 0 && !configUpdated) {
     console.log("[SyncEvent] No new cloud data synced (syncedCount = 0). Skipping UI refresh.");
     return;
   }
@@ -641,6 +642,10 @@ const navigateTo = (view, role = currentUserRole) => {
         break;
     case 'consumption':
       consumptionPresenter.loadFaenas(SHARED_DATA_SOURCE_UID);
+      // Sincronización delta selectiva de Faena (respeta frescura de 5 min => 0 lecturas si está fresca)
+      SyncService.syncFaena(SHARED_DATA_SOURCE_UID, { force: false }).catch(err => {
+        console.warn('[Navigation] Error en sync selectivo de Faena:', err);
+      });
       break;
     case 'clients':
       clientPresenter.loadClients();

@@ -284,3 +284,22 @@ test('resolveDefaultTitularMatch matches Andres e Ivan Muhic SAS across punctuat
     null
   );
 });
+
+test('CalculateFaenaDispatchAnalytics and extractTitularOptions include RECEIVED and exclude CONSUMED', () => {
+  const nowMs = new Date(2026, 11, 10, 12, 0, 0).getTime();
+  const historyItems = [
+    { id: 'r1', status: 'DISPATCHED', titularNombre: 'Titular A', destination: 'Sucursal 1', kg: 110, dispatchPrice: 5000, dispatchDate: nowMs - 86_400_000 },
+    { id: 'r2', status: 'RECEIVED', titularNombre: 'Titular A', destination: 'Sucursal 1', kg: 120, dispatchPrice: 5000, dispatchDate: nowMs - 86_400_000 },
+    { id: 'r3', status: 'CONSUMED', titularNombre: 'Titular B', destination: null, kg: 130, dispatchDate: nowMs - 86_400_000 }
+  ];
+
+  const options = extractTitularOptions([], historyItems);
+  assert.equal(options.length, 1);
+  assert.equal(options[0].name, 'Titular A');
+  assert.equal(options[0].dispatchedCount, 2);
+
+  const useCase = new CalculateFaenaDispatchAnalytics();
+  const res = useCase.execute({ historyItems, period: '30d', nowMs });
+  assert.equal(res.summary.totalPieces, 2);
+  assert.equal(res.summary.totalKg, 230);
+});

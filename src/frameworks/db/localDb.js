@@ -52,6 +52,18 @@ localDb.version(5).stores({
   await tx.table('sync_logs').clear();
 });
 
-
-
-
+// Versión 6: cursores persistentes por colección (sync_metadata), caché local de achuras_stock
+// y configuraciones livianas cacheadas 6h (app_config) para eliminar full-scans en Firestore.
+localDb.version(6).stores({
+  travels: 'id, status, updatedAt',
+  faenas_detalle: 'id, status, tropa, garron, destination, dispatchDate, barcode, titularNombre, updatedAt',
+  clientes: 'id, name, updatedAt',
+  sync_logs: '++id, timestamp, status',
+  cash_extractions: 'id, cashSessionId, butcheryName, status, timestamp, updatedAt',
+  employee_time_logs: 'id, employeeId, establishmentId, status, checkInTime, checkOutTime, updatedAt',
+  accounting_entries: 'id, collectionName, date, updatedAt',
+  check_operations: 'id, ownerUid, status, updatedAt',
+  achuras_stock: 'id, tropa, availableQuantity, date, updatedAt',
+  sync_metadata: 'key',
+  app_config: 'key'
+});

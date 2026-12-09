@@ -1089,7 +1089,7 @@ export function renderSettings(container, options) {
     const btn = syncCard.querySelector('#force-sync-btn');
     btn.disabled = true;
     btn.textContent = 'Sincronizando...';
-    await SyncService.syncAll(window.SHARED_DATA_SOURCE_UID || 'SHARED');
+    await SyncService.syncAll(window.SHARED_DATA_SOURCE_UID || 'SHARED', { force: true });
     await loadSyncLogs();
     btn.disabled = false;
     btn.textContent = 'Sincronizar Ahora';
