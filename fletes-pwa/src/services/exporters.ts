@@ -444,7 +444,7 @@ export function exportTravelPdf(travel: Travel, config: AppConfig): void {
         );
         y = addKeyValueRow(
           doc,
-          `    Neto: ${Formatters.currency(p.taxes.bill.neto)} | IVA: ${Formatters.currency(p.taxes.bill.iva)} | Ganancias: ${Formatters.currency(p.taxes.bill.ganancias)}`,
+          `    Neto: ${Formatters.currency(p.taxes?.bill?.neto || 0)} | IVA: ${Formatters.currency(p.taxes?.bill?.iva || 0)} | Ganancias: ${Formatters.currency(p.taxes?.bill?.ganancias || 0)}`,
           p.kgFaena > 0 ? `Faena: ${Formatters.decimal(p.kgFaena, 0)} kg (${Formatters.decimal(getProductYield(p) * 100, 1)}%)` : '',
           y
         );
@@ -505,7 +505,7 @@ export function exportDriverSettlementPdf(
     );
   }
 
-  const safeName = (driver.name || 'Chofer').replace(/\s+/g, '_');
+  const safeName = sanitizeFilename(driver.name, 'Chofer');
   doc.save(`Liquidacion_${safeName}_${Formatters.isoDate(endDate)}.pdf`);
 }
 
@@ -527,7 +527,7 @@ export function exportProducerLiquidationPdf(travel: Travel, producer: Producer)
     );
     y = addKeyValueRow(
       doc,
-      `   Neto: ${Formatters.currency(p.taxes.bill.neto)} | IVA: ${Formatters.currency(p.taxes.bill.iva)} | Ganancias: ${Formatters.currency(p.taxes.bill.ganancias)}`,
+      `   Neto: ${Formatters.currency(p.taxes?.bill?.neto || 0)} | IVA: ${Formatters.currency(p.taxes?.bill?.iva || 0)} | Ganancias: ${Formatters.currency(p.taxes?.bill?.ganancias || 0)}`,
       p.reduce > 0 ? `Achique: -${Formatters.currency(p.reduce)}` : '',
       y
     );
@@ -544,7 +544,7 @@ export function exportProducerLiquidationPdf(travel: Travel, producer: Producer)
   y = addKeyValueRow(doc, 'Retención Ganancias', Formatters.currency(totalGan), y);
   y = addKeyValueRow(doc, 'TOTAL FACTURA', Formatters.currency(totalFact), y, true);
 
-  const safeProd = (producer.name || 'Productor').replace(/\s+/g, '_');
+  const safeProd = sanitizeFilename(producer.name, 'Productor');
   doc.save(`Liquidacion_${safeProd}_Viaje_${travel.id}.pdf`);
 }
 
@@ -574,8 +574,33 @@ export function exportTruckSheetPdf(truck: Truck): void {
   y = addKeyValueRow(doc, 'VTV Jaula', truck.trailer?.vtvExpiration ? Formatters.displayDate(truck.trailer.vtvExpiration) : '-', y);
   y = addKeyValueRow(doc, 'Habilitación SENASA', truck.trailer?.senasaExpiration ? Formatters.displayDate(truck.trailer.senasaExpiration) : '-', y);
 
-  const safeTruck = (truck.name || 'Camion').replace(/\s+/g, '_');
+  const safeTruck = sanitizeFilename(truck.name, 'Camion');
   doc.save(`Ficha_Transporte_${safeTruck}.pdf`);
+}
+
+function sanitizeFilename(raw: string | undefined | null, fallback: string): string {
+  const cleaned = (raw || fallback)
+    .replace(/[/\\:*?"<>|]+/g, '_')
+    .replace(/\s+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  return cleaned || fallback;
+}
+
+function sanitizeSpreadsheetCell(value: unknown): unknown {
+  if (typeof value === 'string' && /^[=+\-@\t\r]/.test(value)) {
+    return `'${value}`;
+  }
+  return value;
+}
+
+function sanitizeSheetRows<T extends Record<string, unknown>>(rows: T[]): T[] {
+  return rows.map((row) => {
+    const clean: Record<string, unknown> = {};
+    for (const [key, val] of Object.entries(row)) {
+      clean[key] = sanitizeSpreadsheetCell(val);
+    }
+    return clean as T;
+  });
 }
 
 // =============================================================================
@@ -624,7 +649,7 @@ export function exportFullWorkbookXlsx(travels: Travel[], config: AppConfig): vo
     'Ganancia Neta ($)': Math.round(travels.reduce((a, t) => a + getTravelProfit(t, config), 0) * 100) / 100,
   });
 
-  const ws1 = XLSX.utils.json_to_sheet(sheet1Rows);
+  const ws1 = XLSX.utils.json_to_sheet(sanitizeSheetRows(sheet1Rows));
   XLSX.utils.book_append_sheet(wb, ws1, 'Viajes y Fletes');
 
   // Sheet 2: Liquidación Choferes
@@ -658,7 +683,7 @@ export function exportFullWorkbookXlsx(travels: Travel[], config: AppConfig): vo
     'Fletes Terceros ($)': Math.round(d.terceros * 100) / 100,
     'Total a Pagar ($)': Math.round((d.ganado + d.reembolsos + d.terceros) * 100) / 100,
   }));
-  const ws2 = XLSX.utils.json_to_sheet(sheet2Rows);
+  const ws2 = XLSX.utils.json_to_sheet(sanitizeSheetRows(sheet2Rows));
   XLSX.utils.book_append_sheet(wb, ws2, 'Liquidación Choferes');
 
   // Sheet 3: Hacienda y Tropas
@@ -692,7 +717,7 @@ export function exportFullWorkbookXlsx(travels: Travel[], config: AppConfig): vo
     }
   }
   const ws3 = XLSX.utils.json_to_sheet(
-    sheet3Rows.length > 0 ? sheet3Rows : [{ Mensaje: 'Sin lotes de hacienda registrados' }]
+    sheet3Rows.length > 0 ? sanitizeSheetRows(sheet3Rows) : [{ Mensaje: 'Sin lotes de hacienda registrados' }]
   );
   XLSX.utils.book_append_sheet(wb, ws3, 'Hacienda y Tropas');
 

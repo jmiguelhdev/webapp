@@ -50,6 +50,19 @@ export const ReportsView: React.FC<{
   const [simMargen, setSimMargen] = useState<number>(10);
   const [simIsDouble, setSimIsDouble] = useState<boolean>(true);
 
+  // Sync initial driver/config values after IndexedDB hydration
+  React.useEffect(() => {
+    if (selectedDriverId === 0 && store.drivers.length > 0) {
+      setSelectedDriverId(store.drivers[0].id);
+    }
+  }, [selectedDriverId, store.drivers]);
+
+  React.useEffect(() => {
+    if (store.config.defaultPorcentajeIIBB !== undefined) {
+      setSimIIBB(store.config.defaultPorcentajeIIBB || 1.7);
+    }
+  }, [store.config.defaultPorcentajeIIBB]);
+
   // 4. Logistics Summary State
   const [logStartStr, setLogStartStr] = useState<string>(() => {
     const d = new Date();

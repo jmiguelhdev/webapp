@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Component, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   DocumentExpirationAlert,
@@ -105,6 +105,55 @@ export const StatusBadge: React.FC<{ status: TravelStatus }> = ({ status }) => {
 // ModalSheet (Portal-based, Mobile-safe, Scroll-locked)
 // =============================================================================
 
+export class ErrorBoundary extends Component<
+  { children: React.ReactNode },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, message: error?.message || 'Error inesperado en la aplicación' };
+  }
+
+  override render() {
+    if (this.state.hasError) {
+      return (
+        <div
+          style={{
+            minHeight: '100dvh',
+            background: 'var(--t-bg)',
+            color: 'var(--t-text-primary)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 24,
+          }}
+        >
+          <div className="t-card" style={{ maxWidth: 460, width: '100%', padding: 20 }}>
+            <h2 style={{ margin: '0 0 8px', fontSize: '1rem', color: 'var(--t-rose-text)' }}>
+              ⚠️ Error de Renderizado
+            </h2>
+            <p style={{ margin: '0 0 14px', fontSize: '0.84rem', color: 'var(--t-text-secondary)' }}>
+              {this.state.message}
+            </p>
+            <button
+              type="button"
+              className="t-btn t-btn-filled"
+              onClick={() => window.location.reload()}
+            >
+              Recargar Terminal
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export const ModalSheet: React.FC<{
   title: string;
   onClose: () => void;
@@ -112,9 +161,24 @@ export const ModalSheet: React.FC<{
   footer?: React.ReactNode;
   zIndex?: number;
 }> = ({ title, onClose, children, footer, zIndex = 100 }) => {
+  const titleId = useId();
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
     acquireModalLock();
-    return () => releaseModalLock();
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        TerminalHaptics.click();
+        onCloseRef.current();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      releaseModalLock();
+    };
   }, []);
 
   const content = (
@@ -128,9 +192,9 @@ export const ModalSheet: React.FC<{
         }
       }}
     >
-      <div className="t-modal-sheet" role="dialog" aria-modal="true">
+      <div className="t-modal-sheet" role="dialog" aria-modal="true" aria-labelledby={titleId}>
         <div className="t-modal-header">
-          <h2 className="t-modal-title">{title}</h2>
+          <h2 id={titleId} className="t-modal-title">{title}</h2>
           <button
             type="button"
             className="t-btn t-btn-muted t-btn-sm"
@@ -207,9 +271,32 @@ export function SearchablePicker<T extends { id: number }>({
   }, [open]);
 
   // Determine if running on a touch-first mobile device
+  const pickerTitleId = useId();
+  const focusTimerRef = useRef<number | null>(null);
   const isTouchDevice = useMemo(() => {
     if (typeof window === 'undefined') return false;
     return 'ontouchstart' in window || navigator.maxTouchPoints > 0;
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        searchInputRef.current?.blur();
+        setOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open]);
+
+  useEffect(() => {
+    return () => {
+      if (focusTimerRef.current !== null) {
+        window.clearTimeout(focusTimerRef.current);
+      }
+    };
   }, []);
 
   const handleOpen = () => {
@@ -218,8 +305,12 @@ export function SearchablePicker<T extends { id: number }>({
     setOpen(true);
     // On non-touch desktop screens, focus search input automatically
     if (!isTouchDevice) {
-      setTimeout(() => {
+      if (focusTimerRef.current !== null) {
+        window.clearTimeout(focusTimerRef.current);
+      }
+      focusTimerRef.current = window.setTimeout(() => {
         searchInputRef.current?.focus();
+        focusTimerRef.current = null;
       }, 50);
     }
   };
@@ -272,11 +363,11 @@ export function SearchablePicker<T extends { id: number }>({
               }
             }}
           >
-            <div className="t-modal-sheet t-picker-sheet" role="dialog" aria-modal="true">
+            <div className="t-modal-sheet t-picker-sheet" role="dialog" aria-modal="true" aria-labelledby={pickerTitleId}>
               {/* Header */}
               <div className="t-modal-header">
                 <div>
-                  <h2 className="t-modal-title" style={{ fontSize: '0.92rem' }}>
+                  <h2 id={pickerTitleId} className="t-modal-title" style={{ fontSize: '0.92rem' }}>
                     {label}
                   </h2>
                   <div className="tabular-nums" style={{ fontSize: '0.72rem', color: 'var(--t-text-muted)', marginTop: 2 }}>
@@ -360,10 +451,6 @@ export function SearchablePicker<T extends { id: number }>({
                       padding: '12px 14px',
                       flexShrink: 0,
                     }}
-                    onPointerDown={(e) => {
-                      e.preventDefault();
-                      handleSelect(null);
-                    }}
                     onClick={() => handleSelect(null)}
                   >
                     <div style={{ fontWeight: 500, fontSize: '0.84rem', color: 'var(--t-text-secondary)' }}>
@@ -406,11 +493,6 @@ export function SearchablePicker<T extends { id: number }>({
                           background: isSelected ? 'rgba(255, 255, 255, 0.06)' : 'var(--t-surface)',
                           padding: '12px 14px',
                           flexShrink: 0,
-                        }}
-                        onPointerDown={(e) => {
-                          // Prevent input blur from swallowing the selection tap on mobile touch devices
-                          e.preventDefault();
-                          handleSelect(item.id);
                         }}
                         onClick={() => handleSelect(item.id)}
                       >
@@ -495,10 +577,20 @@ export const DocumentAlertBanner: React.FC<{
     >
       <div
         className="t-row-between"
+        role="button"
+        tabIndex={0}
+        aria-expanded={expanded}
         style={{ cursor: 'pointer' }}
         onClick={() => {
           TerminalHaptics.click();
           setExpanded((v) => !v);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            TerminalHaptics.click();
+            setExpanded((v) => !v);
+          }
         }}
       >
         <div style={{ fontSize: '0.8rem', fontWeight: 600, color: config.color, display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -514,9 +606,9 @@ export const DocumentAlertBanner: React.FC<{
 
       {expanded && (
         <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 6 }}>
-          {alerts.map((a, idx) => (
+          {alerts.map((a) => (
             <div
-              key={`${a.entityName}_${a.documentName}_${idx}`}
+              key={`${a.entityType}_${a.entityName}_${a.documentName}_${a.expirationDate}`}
               className="t-row-between"
               style={{ fontSize: '0.76rem', color: 'var(--t-text-primary)' }}
             >
@@ -576,12 +668,27 @@ export const OdometerScanModal: React.FC<{
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [manualText, setManualText] = useState('');
 
+  const previewUrlRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (previewUrlRef.current) {
+        URL.revokeObjectURL(previewUrlRef.current);
+        previewUrlRef.current = null;
+      }
+    };
+  }, []);
+
   const handleFile = async (file?: File | null) => {
     if (!file) return;
     setErrorMsg(null);
     setCandidates([]);
     setRawLines([]);
+    if (previewUrlRef.current) {
+      URL.revokeObjectURL(previewUrlRef.current);
+    }
     const url = URL.createObjectURL(file);
+    previewUrlRef.current = url;
     setPreviewUrl(url);
     setScanning(true);
     try {
@@ -615,7 +722,11 @@ export const OdometerScanModal: React.FC<{
             accept="image/*"
             capture="environment"
             style={{ display: 'none' }}
-            onChange={(e) => void handleFile(e.target.files?.[0])}
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              e.target.value = '';
+              void handleFile(file);
+            }}
           />
         </label>
         <label className="t-btn" style={{ flex: 1 }}>
@@ -624,7 +735,11 @@ export const OdometerScanModal: React.FC<{
             type="file"
             accept="image/*"
             style={{ display: 'none' }}
-            onChange={(e) => void handleFile(e.target.files?.[0])}
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              e.target.value = '';
+              void handleFile(file);
+            }}
           />
         </label>
       </div>
@@ -676,12 +791,6 @@ export const OdometerScanModal: React.FC<{
                 borderColor: c.isLikelyTotalOdometer ? 'var(--t-emerald-border)' : 'var(--t-border)',
                 background: c.isLikelyTotalOdometer ? 'var(--t-emerald-bg)' : 'var(--t-surface)',
                 padding: '12px 14px',
-              }}
-              onPointerDown={(e) => {
-                e.preventDefault();
-                TerminalHaptics.success();
-                onSelectValue(c.value);
-                onClose();
               }}
               onClick={() => {
                 TerminalHaptics.success();
@@ -752,6 +861,153 @@ export const OdometerScanModal: React.FC<{
           </button>
         </div>
       </div>
+    </ModalSheet>
+  );
+};
+
+// =============================================================================
+// ConfirmDialog & PromptDialog (Non-blocking replacements for window.confirm/prompt)
+// =============================================================================
+
+export const ConfirmDialog: React.FC<{
+  open: boolean;
+  title: string;
+  message: string;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  destructive?: boolean;
+  onConfirm: () => void | Promise<void>;
+  onCancel: () => void;
+}> = ({
+  open,
+  title,
+  message,
+  confirmLabel = 'Confirmar',
+  cancelLabel = 'Cancelar',
+  destructive = false,
+  onConfirm,
+  onCancel,
+}) => {
+  const [busy, setBusy] = useState(false);
+  if (!open) return null;
+
+  return (
+    <ModalSheet
+      title={title}
+      onClose={onCancel}
+      zIndex={180}
+      footer={
+        <>
+          <button
+            type="button"
+            className="t-btn t-btn-muted t-btn-sm"
+            disabled={busy}
+            onClick={onCancel}
+          >
+            {cancelLabel}
+          </button>
+          <button
+            type="button"
+            className={`t-btn t-btn-sm ${destructive ? 't-btn-red t-btn-filled' : 't-btn-filled'}`}
+            disabled={busy}
+            onClick={async () => {
+              setBusy(true);
+              try {
+                await onConfirm();
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            {busy ? 'Procesando...' : confirmLabel}
+          </button>
+        </>
+      }
+    >
+      <p style={{ margin: 0, fontSize: '0.86rem', color: 'var(--t-text-secondary)', lineHeight: 1.5 }}>
+        {message}
+      </p>
+    </ModalSheet>
+  );
+};
+
+export const PromptDialog: React.FC<{
+  open: boolean;
+  title: string;
+  label: string;
+  placeholder?: string;
+  initialValue?: string;
+  confirmLabel?: string;
+  onConfirm: (value: string) => void | Promise<void>;
+  onCancel: () => void;
+}> = ({
+  open,
+  title,
+  label,
+  placeholder = '',
+  initialValue = '',
+  confirmLabel = 'Guardar',
+  onConfirm,
+  onCancel,
+}) => {
+  const [value, setValue] = useState(initialValue);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (open) setValue(initialValue);
+  }, [open, initialValue]);
+
+  if (!open) return null;
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = value.trim();
+    if (!trimmed) return;
+    setBusy(true);
+    try {
+      await onConfirm(trimmed);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <ModalSheet
+      title={title}
+      onClose={onCancel}
+      zIndex={180}
+      footer={
+        <>
+          <button
+            type="button"
+            className="t-btn t-btn-muted t-btn-sm"
+            disabled={busy}
+            onClick={onCancel}
+          >
+            Cancelar
+          </button>
+          <button
+            type="submit"
+            form="t-prompt-dialog-form"
+            className="t-btn t-btn-filled t-btn-sm"
+            disabled={busy || !value.trim()}
+          >
+            {busy ? 'Guardando...' : confirmLabel}
+          </button>
+        </>
+      }
+    >
+      <form id="t-prompt-dialog-form" onSubmit={submit} className="t-field">
+        <label className="t-label">{label}</label>
+        <input
+          type="text"
+          className="t-input"
+          placeholder={placeholder}
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          autoFocus
+        />
+      </form>
     </ModalSheet>
   );
 };

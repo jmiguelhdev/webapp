@@ -1,4 +1,4 @@
-const CACHE_NAME = 'iosfletes-pwa-v1';
+const CACHE_NAME = 'iosfletes-pwa-v2';
 const APP_SHELL = [
   '/fletes/',
   '/fletes/index.html',
@@ -10,8 +10,12 @@ const APP_SHELL = [
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => {
-      return cache.addAll(APP_SHELL).catch(() => Promise.resolve());
+    caches.open(CACHE_NAME).then(async (cache) => {
+      const results = await Promise.allSettled(APP_SHELL.map((url) => cache.add(url)));
+      const failed = results.filter((r) => r.status === 'rejected');
+      if (failed.length > 0) {
+        console.warn(`[sw] ${failed.length} app-shell assets failed to precache`);
+      }
     })
   );
   self.skipWaiting();
@@ -66,13 +70,15 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       caches.match(request).then((cached) => {
         if (cached) return cached;
-        return fetch(request).then((response) => {
-          if (response && response.ok) {
-            const copy = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
-          }
-          return response;
-        });
+        return fetch(request)
+          .then((response) => {
+            if (response && response.ok) {
+              const copy = response.clone();
+              caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+            }
+            return response;
+          })
+          .catch(() => Response.error());
       })
     );
     return;
@@ -89,7 +95,7 @@ self.addEventListener('fetch', (event) => {
           }
           return response;
         })
-        .catch(() => cached);
+        .catch(() => cached || Response.error());
       return cached || networkFetch;
     })
   );

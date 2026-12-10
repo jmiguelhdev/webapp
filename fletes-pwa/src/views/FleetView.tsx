@@ -15,7 +15,7 @@ import { TruckEfficiencyCalculator } from '../domain/engine';
 import { StoreSnapshot, persistence } from '../services/persistence';
 import { WhatsAppShareHelper, exportTruckSheetPdf } from '../services/exporters';
 import { Formatters, TerminalHaptics } from '../utils/formatters';
-import { ModalSheet } from '../components/TerminalUI';
+import { ConfirmDialog, ModalSheet } from '../components/TerminalUI';
 
 type FleetTab = 'TRUCKS' | 'DRIVERS' | 'TRAILERS';
 type TelemetryWindow = '30D' | 'YEAR' | 'ALL';
@@ -31,6 +31,11 @@ export const FleetView: React.FC<{
   const [truckModal, setTruckModal] = useState<Truck | null | 'NEW'>(null);
   const [driverModal, setDriverModal] = useState<Driver | null | 'NEW'>(null);
   const [trailerModal, setTrailerModal] = useState<Trailer | null | 'NEW'>(null);
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    title: string;
+    message: string;
+    onConfirm: () => Promise<void>;
+  } | null>(null);
 
   const fleetEfficiencies = useMemo(
     () => TruckEfficiencyCalculator.calculateFleetEfficiencies(store.travels),
@@ -319,12 +324,20 @@ export const FleetView: React.FC<{
                     type="button"
                     className="t-btn t-btn-sm t-btn-red"
                     style={{ marginLeft: 'auto' }}
-                    onClick={async () => {
-                      if (window.confirm(`¿Eliminar camión ${truck.name}?`)) {
-                        await persistence.deleteTruck(truck.id);
-                        onToast('Camión eliminado.');
-                      }
-                    }}
+                    onClick={() =>
+                      setPendingConfirm({
+                        title: 'Eliminar camión',
+                        message: `¿Eliminar camión ${truck.name}?`,
+                        onConfirm: async () => {
+                          try {
+                            await persistence.deleteTruck(truck.id);
+                            onToast('Camión eliminado.');
+                          } catch (err) {
+                            onToast(err instanceof Error ? err.message : 'Error al eliminar camión.');
+                          }
+                        },
+                      })
+                    }
                   >
                     Eliminar
                   </button>
@@ -365,12 +378,20 @@ export const FleetView: React.FC<{
                   <button
                     type="button"
                     className="t-btn t-btn-sm t-btn-red"
-                    onClick={async () => {
-                      if (window.confirm(`¿Eliminar chofer ${drv.name}?`)) {
-                        await persistence.deleteDriver(drv.id);
-                        onToast('Chofer eliminado.');
-                      }
-                    }}
+                    onClick={() =>
+                      setPendingConfirm({
+                        title: 'Eliminar chofer',
+                        message: `¿Eliminar chofer ${drv.name}?`,
+                        onConfirm: async () => {
+                          try {
+                            await persistence.deleteDriver(drv.id);
+                            onToast('Chofer eliminado.');
+                          } catch (err) {
+                            onToast(err instanceof Error ? err.message : 'Error al eliminar chofer.');
+                          }
+                        },
+                      })
+                    }
                   >
                     Eliminar
                   </button>
@@ -444,12 +465,20 @@ export const FleetView: React.FC<{
                     <button
                       type="button"
                       className="t-btn t-btn-sm t-btn-red"
-                      onClick={async () => {
-                        if (window.confirm(`¿Eliminar jaula ${trl.name}?`)) {
-                          await persistence.deleteTrailer(trl.id);
-                          onToast('Jaula eliminada.');
-                        }
-                      }}
+                      onClick={() =>
+                        setPendingConfirm({
+                          title: 'Eliminar jaula',
+                          message: `¿Eliminar jaula ${trl.name}?`,
+                          onConfirm: async () => {
+                            try {
+                              await persistence.deleteTrailer(trl.id);
+                              onToast('Jaula eliminada.');
+                            } catch (err) {
+                              onToast(err instanceof Error ? err.message : 'Error al eliminar jaula.');
+                            }
+                          },
+                        })
+                      }
                     >
                       Eliminar
                     </button>
@@ -489,6 +518,20 @@ export const FleetView: React.FC<{
           onSaved={() => onToast('Jaula guardada con éxito.')}
         />
       )}
+
+      <ConfirmDialog
+        open={pendingConfirm !== null}
+        title={pendingConfirm?.title || ''}
+        message={pendingConfirm?.message || ''}
+        confirmLabel="Eliminar"
+        destructive
+        onCancel={() => setPendingConfirm(null)}
+        onConfirm={async () => {
+          if (!pendingConfirm) return;
+          await pendingConfirm.onConfirm();
+          setPendingConfirm(null);
+        }}
+      />
     </div>
   );
 };

@@ -15,7 +15,7 @@ import { StoreSnapshot, persistence } from '../services/persistence';
 import { WhatsAppShareHelper } from '../services/exporters';
 import { CBUHelper } from '../utils/cbuHelper';
 import { Formatters, TerminalHaptics } from '../utils/formatters';
-import { MetricCard, ModalSheet } from '../components/TerminalUI';
+import { ConfirmDialog, MetricCard, ModalSheet } from '../components/TerminalUI';
 
 type ConfigSection = 'MAIN' | 'PRODUCERS' | 'AGENTS' | 'FISCAL';
 
@@ -60,6 +60,12 @@ export const ConfigView: React.FC<{
   onToast: (msg: string) => void;
 }> = ({ store, onToast }) => {
   const [section, setSection] = useState<ConfigSection>('MAIN');
+  const [confirmState, setConfirmState] = useState<{
+    title: string;
+    message: string;
+    confirmLabel?: string;
+    onConfirm: () => Promise<void>;
+  } | null>(null);
   const [soundHaptics, setSoundHaptics] = useState<boolean>(
     () => localStorage.getItem('iosfletes_sound_haptics') === 'true'
   );
@@ -211,12 +217,21 @@ export const ConfigView: React.FC<{
                     type="button"
                     className="t-btn t-btn-sm t-btn-red"
                     style={{ marginLeft: 'auto' }}
-                    onClick={async () => {
-                      if (window.confirm(`¿Eliminar productor ${prod.name}?`)) {
-                        await persistence.deleteProducer(prod.id);
-                        onToast('Productor eliminado.');
-                      }
-                    }}
+                    onClick={() =>
+                      setConfirmState({
+                        title: 'Eliminar productor',
+                        message: `¿Eliminar productor ${prod.name}?`,
+                        confirmLabel: 'Eliminar',
+                        onConfirm: async () => {
+                          try {
+                            await persistence.deleteProducer(prod.id);
+                            onToast('Productor eliminado.');
+                          } catch (err) {
+                            onToast(err instanceof Error ? err.message : 'Error al eliminar productor.');
+                          }
+                        },
+                      })
+                    }
                   >
                     Eliminar
                   </button>
@@ -289,12 +304,21 @@ export const ConfigView: React.FC<{
                   <button
                     type="button"
                     className="t-btn t-btn-sm t-btn-red"
-                    onClick={async () => {
-                      if (window.confirm(`¿Eliminar comisionista ${ag.name}?`)) {
-                        await persistence.deleteAgent(ag.id);
-                        onToast('Comisionista eliminado.');
-                      }
-                    }}
+                    onClick={() =>
+                      setConfirmState({
+                        title: 'Eliminar comisionista',
+                        message: `¿Eliminar comisionista ${ag.name}?`,
+                        confirmLabel: 'Eliminar',
+                        onConfirm: async () => {
+                          try {
+                            await persistence.deleteAgent(ag.id);
+                            onToast('Comisionista eliminado.');
+                          } catch (err) {
+                            onToast(err instanceof Error ? err.message : 'Error al eliminar comisionista.');
+                          }
+                        },
+                      })
+                    }
                   >
                     Eliminar
                   </button>
@@ -809,7 +833,11 @@ export const ConfigView: React.FC<{
               type="file"
               accept="application/json,.json"
               style={{ display: 'none' }}
-              onChange={(e) => void handleImportJson(e.target.files?.[0])}
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                void handleImportJson(file);
+              }}
             />
           </label>
         </div>
@@ -818,20 +846,40 @@ export const ConfigView: React.FC<{
           type="button"
           className="t-btn t-btn-red t-btn-sm"
           style={{ alignSelf: 'flex-start', marginTop: 4 }}
-          onClick={async () => {
-            if (
-              window.confirm(
-                '¿Limpiar la base local IndexedDB para hacer una resincronización limpia desde Firestore?'
-              )
-            ) {
-              await persistence.clearAllLocalData();
-              onToast('Base local restablecida.');
-            }
-          }}
+          onClick={() =>
+            setConfirmState({
+              title: 'Limpiar base local',
+              message:
+                '¿Limpiar la base local IndexedDB para hacer una resincronización limpia desde Firestore?',
+              confirmLabel: 'Limpiar',
+              onConfirm: async () => {
+                try {
+                  await persistence.clearAllLocalData();
+                  onToast('Base local restablecida.');
+                } catch (err) {
+                  onToast(err instanceof Error ? err.message : 'Error al limpiar base local.');
+                }
+              },
+            })
+          }
         >
           Limpiar Datos Locales
         </button>
       </div>
+
+      <ConfirmDialog
+        open={confirmState !== null}
+        title={confirmState?.title || ''}
+        message={confirmState?.message || ''}
+        confirmLabel={confirmState?.confirmLabel || 'Confirmar'}
+        destructive
+        onCancel={() => setConfirmState(null)}
+        onConfirm={async () => {
+          if (!confirmState) return;
+          await confirmState.onConfirm();
+          setConfirmState(null);
+        }}
+      />
     </div>
   );
 };

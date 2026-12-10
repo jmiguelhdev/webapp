@@ -188,8 +188,12 @@ export interface AppConfig {
 
 // MARK: - ID & Factory Helpers
 
+let lastGeneratedId = 0;
+
 export function generateNumericId(): number {
-  return Date.now() + Math.floor(Math.random() * 999) + 1;
+  const candidate = Date.now() + Math.floor(Math.random() * 999) + 1;
+  lastGeneratedId = candidate > lastGeneratedId ? candidate : lastGeneratedId + 1;
+  return lastGeneratedId;
 }
 
 export function createDefaultConfig(overrides?: Partial<AppConfig>): AppConfig {
@@ -351,22 +355,22 @@ export function createTravel(config: AppConfig = createDefaultConfig(), override
     litersOnPump: 0,
     date: todayIso,
     description: '',
-    pricePerKm: config.defaultFreightPricePerKm || 500,
-    driverPricePerKmSimple: config.defaultDriverPricePerKmSimple || 150,
-    driverPricePerKmDouble: config.defaultDriverPricePerKmDouble || 200,
-    fuelPrice: config.fuelPrice || 1000,
-    simulationFreightPriceSimple: config.simulationFreightPriceSimple || 2500,
-    simulationFreightPriceDouble: config.simulationFreightPriceDouble || 3100,
+    pricePerKm: config.defaultFreightPricePerKm ?? 500,
+    driverPricePerKmSimple: config.defaultDriverPricePerKmSimple ?? 150,
+    driverPricePerKmDouble: config.defaultDriverPricePerKmDouble ?? 200,
+    fuelPrice: config.fuelPrice ?? 1000,
+    simulationFreightPriceSimple: config.simulationFreightPriceSimple ?? 2500,
+    simulationFreightPriceDouble: config.simulationFreightPriceDouble ?? 3100,
     buy: createBuy({ date: todayIso }),
     kgFaenaTotal: 0,
     coefImposturesSobreLaVenta: 1.0,
     yieldCorrectionKg: 0,
     yieldCorrectionAmount: 0,
     isOnlyFreight: false,
-    freightPriceSimpleSnapshot: config.freightPriceSimple || 100,
-    freightStartFeeSimpleSnapshot: config.freightStartFeeSimple || 5000,
-    freightPriceDoubleSnapshot: config.freightPriceDouble || 150,
-    freightStartFeeDoubleSnapshot: config.freightStartFeeDouble || 8000,
+    freightPriceSimpleSnapshot: config.freightPriceSimple ?? 100,
+    freightStartFeeSimpleSnapshot: config.freightStartFeeSimple ?? 5000,
+    freightPriceDoubleSnapshot: config.freightPriceDouble ?? 150,
+    freightStartFeeDoubleSnapshot: config.freightStartFeeDouble ?? 8000,
     expenses: [],
     updatedAt: Date.now(),
     isDirty: false,
@@ -389,12 +393,13 @@ export const PRODUCT_CATEGORIES: ProductCategory[] = [
 
 export function resolveProductCategory(name: string): ProductCategory {
   const clean = (name || '').trim().toLowerCase();
+  if (!clean || clean === 'todos' || clean.startsWith('todos ')) return 'TODOS';
   if (clean.startsWith('mej')) return 'MEJ';
   if (clean.startsWith('nto') || clean.includes('novillito')) return 'NOVILLITO';
   if (clean.startsWith('novillo') || clean.startsWith('nov') || clean.startsWith('no ')) return 'NOVILLO';
   if (clean.startsWith('vq') || clean.startsWith('vaq')) return 'VAQUILLONA';
-  if (clean.startsWith('vaca') || clean.startsWith('vac') || clean.startsWith('va')) return 'VACA';
-  if (clean.startsWith('to') || clean.startsWith('toro')) return 'TORO';
+  if (clean.startsWith('vaca') || clean.startsWith('vac') || clean === 'va' || clean.startsWith('va ')) return 'VACA';
+  if (clean.startsWith('toro') || clean === 'to' || clean.startsWith('to ')) return 'TORO';
   return 'OTRO';
 }
 
@@ -483,6 +488,7 @@ export function getProductFacturaOverOperationPercent(p: Product): number {
 }
 
 export function hasProductFacturaWarning(p: Product): boolean {
+  if (getProductOperation(p) <= 0) return false;
   const pct = getProductFacturaOverOperationPercent(p);
   return pct < 0.5 || pct > 1.0;
 }
@@ -589,6 +595,7 @@ export function getBuyFacturaOverOperationPercent(buy: Buy): number {
 }
 
 export function hasBuyFacturaWarning(buy: Buy): boolean {
+  if (getBuyTotalOperation(buy) <= 0) return false;
   const pct = getBuyFacturaOverOperationPercent(buy);
   return pct < 0.5 || pct > 1.0;
 }
@@ -742,7 +749,7 @@ export function getFinalCostPerKg(t: Travel, config: AppConfig = createDefaultCo
     (acc, prod) => acc + (prod.listOfProducts || []).reduce((s, p) => s + (p.taxes?.bill?.ganancias || 0), 0),
     0
   );
-  const taxesCostPerKg = (totalGanancias * (t.coefImposturesSobreLaVenta || 1.0)) / actual;
+  const taxesCostPerKg = (totalGanancias * (t.coefImposturesSobreLaVenta ?? 1.0)) / actual;
   const rawCost = getInitialCostPerKg(t) + getTransportCostPerKg(t, config) + taxesCostPerKg;
   return Math.round(rawCost * 100) / 100.0;
 }

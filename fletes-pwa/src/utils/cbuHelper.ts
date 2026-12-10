@@ -107,11 +107,32 @@ export const CBUHelper = {
   },
 
   isValidCBU(raw: string): boolean {
-    return this.cleanDigits(raw).length === 22;
+    const digits = this.cleanDigits(raw);
+    if (digits.length !== 22) return false;
+    const nums = digits.split('').map(Number);
+
+    // Bloque 1 (banco + sucursal): posiciones 0..6, dígito verificador en 7
+    const w1 = [7, 1, 3, 9, 7, 1, 3];
+    const sum1 = w1.reduce((acc, w, i) => acc + nums[i] * w, 0);
+    const dv1 = (10 - (sum1 % 10)) % 10;
+    if (dv1 !== nums[7]) return false;
+
+    // Bloque 2 (cuenta): posiciones 8..20, dígito verificador en 21
+    const w2 = [3, 9, 7, 1, 3, 9, 7, 1, 3, 9, 7, 1, 3];
+    const sum2 = w2.reduce((acc, w, i) => acc + nums[8 + i] * w, 0);
+    const dv2 = (10 - (sum2 % 10)) % 10;
+    return dv2 === nums[21];
   },
 
   isValidCUIT(raw: string): boolean {
-    return this.cleanDigits(raw).length === 11;
+    const digits = this.cleanDigits(raw);
+    if (digits.length !== 11) return false;
+    const nums = digits.split('').map(Number);
+    const weights = [5, 4, 3, 2, 7, 6, 5, 4, 3, 2];
+    const sum = weights.reduce((acc, w, i) => acc + nums[i] * w, 0);
+    const mod = 11 - (sum % 11);
+    const expected = mod === 11 ? 0 : mod === 10 ? 9 : mod;
+    return expected === nums[10];
   },
 
   bankName(cbu: string): string {
@@ -136,7 +157,7 @@ export const CBUHelper = {
   accountNumber(cbu: string): string | null {
     const digits = this.cleanDigits(cbu);
     if (digits.length !== 22) return null;
-    const rawAcc = digits.slice(8, 21);
+    const rawAcc = digits.startsWith('00000') ? digits.slice(8) : digits.slice(8, 21);
     const trimmed = rawAcc.replace(/^0+/, '');
     return trimmed || '0';
   },
@@ -213,7 +234,8 @@ export const CBUHelper = {
   accountDisplay(info: CBUInfo): string {
     if (!info.accountNumber) return '-';
     if (info.rawAccountNumber && info.rawAccountNumber !== info.accountNumber) {
-      return `${info.accountNumber} (13 dig: ${info.rawAccountNumber})`;
+      const digLen = info.rawAccountNumber.length;
+      return `${info.accountNumber} (${digLen} dig: ${info.rawAccountNumber})`;
     }
     return info.accountNumber;
   },

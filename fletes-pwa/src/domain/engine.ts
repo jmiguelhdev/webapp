@@ -62,7 +62,18 @@ export const TravelCalculator = {
     const totalBasis = getBuyTotalOperation(buy);
     const useQuantityAsFallback = totalBasis === 0;
     const totalQuantity = getBuyTotalQuantity(buy);
-    if (useQuantityAsFallback && totalQuantity === 0) return buy;
+    if (useQuantityAsFallback && totalQuantity === 0) {
+      return {
+        ...buy,
+        listOfProducers: (buy.listOfProducers || []).map((prod) => ({
+          ...prod,
+          listOfProducts: (prod.listOfProducts || []).map((p) => ({
+            ...p,
+            reduce: 0.0,
+          })),
+        })),
+      };
+    }
 
     const allProductsCount = (buy.listOfProducers || []).reduce(
       (acc, p) => acc + (p.listOfProducts?.length || 0),
@@ -136,10 +147,13 @@ export const TravelCalculator = {
             }
 
             const existingIva = product.taxes?.bill?.iva || 0;
+            const existingNeto = product.taxes?.bill?.neto || 0;
             const productNeto = product.isIvaManual
-              ? ivaRate > 0
-                ? existingIva / ivaRate
-                : 0
+              ? existingNeto > 0
+                ? existingNeto
+                : ivaRate > 0
+                  ? existingIva / ivaRate
+                  : 0
               : getProductFactura(product) / (1.0 + ivaRate);
 
             const ivaCalculated = product.isIvaManual ? existingIva : productNeto * ivaRate;
@@ -266,6 +280,7 @@ export const TruckEfficiencyCalculator = {
     const truckTravels = allTravels.filter(
       (t) => t.truck?.id === truckId && t.id !== travel.id && (t.kmOnPump || 0) > 0
     );
+    if (truckTravels.length === 0) return null;
 
     if ((travel.kmOnPump || 0) > 0) {
       const earlier = truckTravels.filter((t) => t.kmOnPump < travel.kmOnPump);
@@ -274,14 +289,22 @@ export const TruckEfficiencyCalculator = {
       }
     }
 
-    const sortedByDate = [...truckTravels].sort((a, b) => {
-      if (a.date !== b.date) return a.date < b.date ? -1 : 1;
-      return a.kmOnPump - b.kmOnPump;
-    });
+    const travelTime = Formatters.parseDate(travel.date)?.getTime() ?? Number.MAX_SAFE_INTEGER;
+    const sortedBefore = truckTravels
+      .map((t) => ({
+        travel: t,
+        time: Formatters.parseDate(t.date)?.getTime() ?? 0,
+      }))
+      .filter((item) => item.time <= travelTime)
+      .sort((a, b) => {
+        if (a.time !== b.time) return a.time - b.time;
+        return a.travel.kmOnPump - b.travel.kmOnPump;
+      });
 
-    const idx = sortedByDate.findIndex((t) => t.id === travel.id);
-    if (idx > 0) return sortedByDate[idx - 1].kmOnPump;
-    return sortedByDate.length > 0 ? sortedByDate[sortedByDate.length - 1].kmOnPump : null;
+    if (sortedBefore.length > 0) {
+      return sortedBefore[sortedBefore.length - 1].travel.kmOnPump;
+    }
+    return null;
   },
 
   calculateSingleEfficiency(
@@ -483,6 +506,9 @@ export const OdometerOCRScanner = {
   },
 
   async scanImageFile(file: File): Promise<OdometerScanResult> {
+    if (typeof window === 'undefined') {
+      throw new Error('El escáner OCR solo está disponible en el navegador.');
+    }
     const win = window as unknown as {
       Tesseract?: {
         recognize: (
@@ -499,8 +525,13 @@ export const OdometerOCRScanner = {
     };
 
     if (!win.Tesseract) {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        throw new Error(
+          'Sin conexión a internet: el escáner OCR requiere red para cargar el motor. Ingresá el valor manualmente abajo.'
+        );
+      }
       throw new Error(
-        'El motor OCR Tesseract.js no está disponible offline o aún está cargando. Ingresá el valor manualmente.'
+        'El motor OCR Tesseract.js aún está cargando. Esperá un momento o ingresá el valor manualmente.'
       );
     }
 

@@ -9,13 +9,16 @@ const arsCurrencyFormatter = new Intl.NumberFormat('es-AR', {
 
 const decimalFormatters = new Map<number, Intl.NumberFormat>();
 function getDecimalFormatter(decimals: number): Intl.NumberFormat {
-  let fmt = decimalFormatters.get(decimals);
+  const safeDecimals = Number.isFinite(decimals)
+    ? Math.max(0, Math.min(20, Math.trunc(decimals)))
+    : 1;
+  let fmt = decimalFormatters.get(safeDecimals);
   if (!fmt) {
     fmt = new Intl.NumberFormat('es-AR', {
-      minimumFractionDigits: decimals,
-      maximumFractionDigits: decimals,
+      minimumFractionDigits: safeDecimals,
+      maximumFractionDigits: safeDecimals,
     });
-    decimalFormatters.set(decimals, fmt);
+    decimalFormatters.set(safeDecimals, fmt);
   }
   return fmt;
 }
@@ -66,14 +69,28 @@ export const Formatters = {
     const trimmed = str.trim();
     if (!trimmed) return null;
 
-    // yyyy-MM-dd (or ISO timestamp prefix)
-    const isoMatch = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(trimmed);
+    // Full ISO timestamp with explicit time/timezone (e.g. 2026-12-11T01:00:00Z)
+    if (/^\d{4}-\d{1,2}-\d{1,2}T/.test(trimmed)) {
+      const isoDt = new Date(trimmed);
+      if (!Number.isNaN(isoDt.getTime())) return isoDt;
+    }
+
+    // yyyy-MM-dd
+    const isoMatch = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(trimmed);
     if (isoMatch) {
       const y = Number(isoMatch[1]);
       const m = Number(isoMatch[2]) - 1;
       const d = Number(isoMatch[3]);
       const dt = new Date(y, m, d, 0, 0, 0, 0);
-      if (!Number.isNaN(dt.getTime())) return dt;
+      if (
+        !Number.isNaN(dt.getTime()) &&
+        dt.getFullYear() === y &&
+        dt.getMonth() === m &&
+        dt.getDate() === d
+      ) {
+        return dt;
+      }
+      return null;
     }
 
     // dd/MM/yyyy
@@ -83,7 +100,15 @@ export const Formatters = {
       const m = Number(displayMatch[2]) - 1;
       const y = Number(displayMatch[3]);
       const dt = new Date(y, m, d, 0, 0, 0, 0);
-      if (!Number.isNaN(dt.getTime())) return dt;
+      if (
+        !Number.isNaN(dt.getTime()) &&
+        dt.getFullYear() === y &&
+        dt.getMonth() === m &&
+        dt.getDate() === d
+      ) {
+        return dt;
+      }
+      return null;
     }
 
     const fallback = new Date(trimmed);

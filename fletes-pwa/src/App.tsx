@@ -87,18 +87,24 @@ export const App: React.FC = () => {
             title="Tocar para sincronizar cambios recientes con Firestore (delta)"
             onClick={() => {
               TerminalHaptics.click();
-              void persistence.syncAll({ forceFullSync: false, bypassCooldown: true }).then((res) => {
-                if (res.ok) {
-                  TerminalHaptics.success();
-                  showToast(
-                    `Sincronizado: ${res.travelsCount} viajes, ${res.trucksCount} camiones.`
-                  );
-                } else {
-                  TerminalHaptics.warning();
-                  if (!store.user) setActiveTab('config');
-                  showToast(res.error || 'Error al sincronizar con Firestore.');
-                }
-              });
+              void persistence
+                .syncAll({ forceFullSync: false, bypassCooldown: true })
+                .then((res) => {
+                  if (res.ok) {
+                    TerminalHaptics.success();
+                    showToast(
+                      `Sincronizado: ${res.travelsCount} viajes, ${res.trucksCount} camiones.`
+                    );
+                  } else {
+                    TerminalHaptics.warning();
+                    if (!persistence.getSnapshot().user) setActiveTab('config');
+                    showToast(res.error || 'Error al sincronizar con Firestore.');
+                  }
+                })
+                .catch((err) => {
+                  TerminalHaptics.error();
+                  showToast(err instanceof Error ? err.message : 'Error al sincronizar.');
+                });
             }}
           >
             <span className="sync-dot" style={{ background: syncConfig.dot }} />
@@ -177,12 +183,47 @@ export const App: React.FC = () => {
         <div className="terminal-tabbar-inner">
           {(
             [
-              ['travels', '🚛', 'Viajes'],
-              ['fleet', '⛽', 'Flota'],
-              ['reports', '📊', 'Reportes'],
-              ['config', '⚙️', 'Ajustes'],
-            ] as Array<[AppTab, string, string]>
-          ).map(([tabId, icon, label]) => (
+              [
+                'travels',
+                'Viajes',
+                <svg key="i-travels" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M14 18V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v11a1 1 0 0 0 1 1h2" />
+                  <path d="M15 18H9" />
+                  <path d="M19 18h2a1 1 0 0 0 1-1v-3.65a1 1 0 0 0-.22-.624l-3.48-4.35A1 1 0 0 0 17.52 8H14" />
+                  <circle cx="17" cy="18" r="2" />
+                  <circle cx="7" cy="18" r="2" />
+                </svg>,
+              ],
+              [
+                'fleet',
+                'Flota',
+                <svg key="i-fleet" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M3 22V6a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v16" />
+                  <path d="M13 10h2a2 2 0 0 1 2 2v5a2 2 0 0 0 4 0V9.5a2 2 0 0 0-.59-1.41L18 5.5" />
+                  <path d="M2 22h12" />
+                  <path d="M6 8h4" />
+                </svg>,
+              ],
+              [
+                'reports',
+                'Reportes',
+                <svg key="i-reports" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M3 3v18h18" />
+                  <path d="M7 16v-5" />
+                  <path d="M12 16V8" />
+                  <path d="M17 16v-8" />
+                </svg>,
+              ],
+              [
+                'config',
+                'Ajustes',
+                <svg key="i-config" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <circle cx="12" cy="12" r="3" />
+                  <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+                </svg>,
+              ],
+            ] as Array<[AppTab, string, React.ReactNode]>
+          ).map(([tabId, label, icon]) => (
             <button
               key={tabId}
               type="button"

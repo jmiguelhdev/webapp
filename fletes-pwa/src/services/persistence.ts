@@ -46,6 +46,7 @@ import {
   createTrailer,
   createTravel,
   createTruck,
+  generateNumericId,
 } from '../domain/models';
 import { OdometerOCRScanner, TravelCalculator } from '../domain/engine';
 
@@ -73,6 +74,22 @@ export const db: Firestore = getFirestore(firebaseApp);
 // 2. Dexie Local IndexedDB (Offline-First Store)
 // =============================================================================
 
+export interface PendingDelete {
+  id?: number;
+  collection: 'travels' | 'master_data';
+  docId: string;
+  entityType: 'TRAVEL' | 'TRUCK' | 'DRIVER' | 'TRAILER' | 'PRODUCER' | 'AGENT' | 'AGENT_PAYMENT';
+  numericId: number;
+  deletedAt: number;
+}
+
+export interface PendingMasterUpsert {
+  docId: string;
+  entityType: 'TRUCK' | 'DRIVER' | 'TRAILER' | 'PRODUCER' | 'AGENT' | 'AGENT_PAYMENT' | 'APP_CONFIG';
+  payloadJson: string;
+  updatedAt: number;
+}
+
 class FletesDatabase extends Dexie {
   travels!: Table<Travel, number>;
   trucks!: Table<Truck, number>;
@@ -82,6 +99,8 @@ class FletesDatabase extends Dexie {
   agents!: Table<Agent, number>;
   agentPayments!: Table<AgentPayment, number>;
   config!: Table<AppConfig, string>;
+  pendingDeletes!: Table<PendingDelete, number>;
+  pendingMasterUpserts!: Table<PendingMasterUpsert, string>;
 
   constructor() {
     super('iosfletes_pwa_db');
@@ -94,6 +113,18 @@ class FletesDatabase extends Dexie {
       agents: 'id, name',
       agentPayments: 'id, agentId, date, updatedAt',
       config: 'id',
+    });
+    this.version(2).stores({
+      travels: 'id, date, status, updatedAt, isDirty',
+      trucks: 'id, name, licensePlate, updatedAt',
+      trailers: 'id, name, licensePlate',
+      drivers: 'id, name, dni',
+      producers: 'id, name, cuit',
+      agents: 'id, name',
+      agentPayments: 'id, agentId, date, updatedAt',
+      config: 'id',
+      pendingDeletes: '++id, [collection+docId], entityType, numericId',
+      pendingMasterUpserts: 'docId, entityType, updatedAt',
     });
   }
 }
@@ -336,7 +367,7 @@ function normalizeAgent(raw: Record<string, unknown>, docId?: string): Agent {
 
 function normalizeExpense(raw: Record<string, unknown>, fallbackTravelId: number): Expense {
   return {
-    id: toNumId(raw.id) || Date.now(),
+    id: toNumId(raw.id) || generateNumericId(),
     travelId: toNumId(raw.travelId) || fallbackTravelId,
     description: String(raw.description ?? ''),
     amount: toNum(raw.amount, 0),
@@ -818,9 +849,14 @@ class PersistenceStore {
 
   async signOutUser(): Promise<void> {
     await signOut(auth);
-    localStorage.setItem(LAST_MASTER_TS_KEY, '0');
-    localStorage.setItem(LAST_TRAVELS_TS_KEY, '0');
-    this.lastSyncSuccessAt = 0;
+    if (!this.state.sharedCompanyMode) {
+      await this.clearAllLocalData();
+    } else {
+      localStorage.setItem(LAST_MASTER_TS_KEY, '0');
+      localStorage.setItem(LAST_TRAVELS_TS_KEY, '0');
+      localStorage.setItem(LAST_PROVEEDORES_TS_KEY, '0');
+      this.lastSyncSuccessAt = 0;
+    }
     this.emit({ user: null });
   }
 
@@ -857,20 +893,53 @@ class PersistenceStore {
     return updated;
   }
 
+  private async queuePendingDelete(entry: Omit<PendingDelete, 'id'>): Promise<void> {
+    await localDb.pendingDeletes
+      .where('[collection+docId]')
+      .equals([entry.collection, entry.docId])
+      .delete();
+    await localDb.pendingDeletes.add(entry);
+    if (entry.collection === 'master_data') {
+      await localDb.pendingMasterUpserts.delete(entry.docId);
+    }
+  }
+
+  private async enqueueMasterUpsert(
+    docId: string,
+    entityType: PendingMasterUpsert['entityType'],
+    entity: unknown,
+    updatedAt: number
+  ): Promise<void> {
+    await localDb.pendingMasterUpserts.put({
+      docId,
+      entityType,
+      payloadJson: JSON.stringify(entity),
+      updatedAt,
+    });
+  }
+
   async deleteTravel(id: number): Promise<void> {
     const existing = this.state.travels.find((t) => t.id === id);
+    const docId = existing?.rawDocId || String(id);
     const nextTravels = this.state.travels.filter((t) => t.id !== id);
     await localDb.travels.delete(id);
     this.emit({ travels: nextTravels });
 
     if (this.state.user && navigator.onLine) {
       try {
-        const docId = existing?.rawDocId || String(id);
         await deleteDoc(doc(db, 'travels', docId));
+        return;
       } catch (err) {
-        console.warn('Error eliminando viaje en Firestore:', err);
+        console.warn('Error eliminando viaje en Firestore, encolando tombstone:', err);
       }
     }
+    await this.queuePendingDelete({
+      collection: 'travels',
+      docId,
+      entityType: 'TRAVEL',
+      numericId: id,
+      deletedAt: Date.now(),
+    });
   }
 
   // MARK: - Fleet CRUD
@@ -886,22 +955,25 @@ class PersistenceStore {
     await localDb.trucks.put(t);
     this.emit({ trucks: next });
 
+    const payload = {
+      id: t.id,
+      name: t.name,
+      licensePlate: t.licensePlate,
+      vtvExpiration: t.vtvExpiration,
+      insuranceExpiration: t.insuranceExpiration,
+      driverId: t.driver.id,
+      trailerId: t.trailer.id,
+      driver: isDummyDriver(t.driver) ? null : t.driver,
+      trailer: isDummyTrailer(t.trailer) ? null : t.trailer,
+      averageEfficiency: t.averageEfficiency,
+      isFreightPaid: t.isFreightPaid,
+      updatedAt: t.updatedAt,
+    };
+    const docId = `TRUCK_${t.id}`;
     if (this.state.user && navigator.onLine) {
-      const payload = {
-        id: t.id,
-        name: t.name,
-        licensePlate: t.licensePlate,
-        vtvExpiration: t.vtvExpiration,
-        insuranceExpiration: t.insuranceExpiration,
-        driverId: t.driver.id,
-        trailerId: t.trailer.id,
-        driver: isDummyDriver(t.driver) ? null : t.driver,
-        trailer: isDummyTrailer(t.trailer) ? null : t.trailer,
-        averageEfficiency: t.averageEfficiency,
-        isFreightPaid: t.isFreightPaid,
-        updatedAt: t.updatedAt,
-      };
-      await this.uploadMasterEntity(`TRUCK_${t.id}`, 'TRUCK', payload);
+      await this.uploadMasterEntity(docId, 'TRUCK', payload);
+    } else {
+      await this.enqueueMasterUpsert(docId, 'TRUCK', payload, t.updatedAt);
     }
   }
 
@@ -909,9 +981,7 @@ class PersistenceStore {
     const next = this.state.trucks.filter((t) => t.id !== id);
     await localDb.trucks.delete(id);
     this.emit({ trucks: next });
-    if (this.state.user && navigator.onLine) {
-      await this.deleteRemoteMasterEntity(`TRUCK_${id}`);
-    }
+    await this.deleteRemoteMasterEntity(`TRUCK_${id}`, 'TRUCK', id);
   }
 
   async saveDriver(driver: Driver): Promise<void> {
@@ -928,21 +998,25 @@ class PersistenceStore {
     await Promise.all([localDb.drivers.put(driver), localDb.trucks.bulkPut(updatedTrucks)]);
     this.emit({ drivers: next, trucks: updatedTrucks });
 
+    const ts = Date.now();
+    const docId = `DRIVER_${driver.id}`;
+    const payload = { ...driver, updatedAt: ts };
     if (this.state.user && navigator.onLine) {
-      await this.uploadMasterEntity(`DRIVER_${driver.id}`, 'DRIVER', {
-        ...driver,
-        updatedAt: Date.now(),
-      });
+      await this.uploadMasterEntity(docId, 'DRIVER', payload);
+    } else {
+      await this.enqueueMasterUpsert(docId, 'DRIVER', payload, ts);
     }
   }
 
   async deleteDriver(id: number): Promise<void> {
     const next = this.state.drivers.filter((d) => d.id !== id);
-    await localDb.drivers.delete(id);
-    this.emit({ drivers: next });
-    if (this.state.user && navigator.onLine) {
-      await this.deleteRemoteMasterEntity(`DRIVER_${id}`);
-    }
+    const emptyDriver = createDriver({ id: 0 });
+    const updatedTrucks = this.state.trucks.map((t) =>
+      t.driver.id === id ? { ...t, driver: emptyDriver } : t
+    );
+    await Promise.all([localDb.drivers.delete(id), localDb.trucks.bulkPut(updatedTrucks)]);
+    this.emit({ drivers: next, trucks: updatedTrucks });
+    await this.deleteRemoteMasterEntity(`DRIVER_${id}`, 'DRIVER', id);
   }
 
   async saveTrailer(trailer: Trailer): Promise<void> {
@@ -959,21 +1033,25 @@ class PersistenceStore {
     await Promise.all([localDb.trailers.put(trailer), localDb.trucks.bulkPut(updatedTrucks)]);
     this.emit({ trailers: next, trucks: updatedTrucks });
 
+    const ts = Date.now();
+    const docId = `TRAILER_${trailer.id}`;
+    const payload = { ...trailer, updatedAt: ts };
     if (this.state.user && navigator.onLine) {
-      await this.uploadMasterEntity(`TRAILER_${trailer.id}`, 'TRAILER', {
-        ...trailer,
-        updatedAt: Date.now(),
-      });
+      await this.uploadMasterEntity(docId, 'TRAILER', payload);
+    } else {
+      await this.enqueueMasterUpsert(docId, 'TRAILER', payload, ts);
     }
   }
 
   async deleteTrailer(id: number): Promise<void> {
     const next = this.state.trailers.filter((t) => t.id !== id);
-    await localDb.trailers.delete(id);
-    this.emit({ trailers: next });
-    if (this.state.user && navigator.onLine) {
-      await this.deleteRemoteMasterEntity(`TRAILER_${id}`);
-    }
+    const emptyTrailer = createTrailer({ id: 0 });
+    const updatedTrucks = this.state.trucks.map((t) =>
+      t.trailer.id === id ? { ...t, trailer: emptyTrailer } : t
+    );
+    await Promise.all([localDb.trailers.delete(id), localDb.trucks.bulkPut(updatedTrucks)]);
+    this.emit({ trailers: next, trucks: updatedTrucks });
+    await this.deleteRemoteMasterEntity(`TRAILER_${id}`, 'TRAILER', id);
   }
 
   // MARK: - Master Data CRUD (Producers, Agents, Payments, Config)
@@ -988,15 +1066,20 @@ class PersistenceStore {
     await localDb.producers.put(producer);
     this.emit({ producers: next });
 
+    const ts = Date.now();
+    const docId = `PRODUCER_${producer.id}`;
+    const payload = {
+      id: producer.id,
+      name: producer.name,
+      phone: producer.phone,
+      cuit: producer.cuit,
+      cbu: producer.cbu,
+      updatedAt: ts,
+    };
     if (this.state.user && navigator.onLine) {
-      await this.uploadMasterEntity(`PRODUCER_${producer.id}`, 'PRODUCER', {
-        id: producer.id,
-        name: producer.name,
-        phone: producer.phone,
-        cuit: producer.cuit,
-        cbu: producer.cbu,
-        updatedAt: Date.now(),
-      });
+      await this.uploadMasterEntity(docId, 'PRODUCER', payload);
+    } else {
+      await this.enqueueMasterUpsert(docId, 'PRODUCER', payload, ts);
     }
   }
 
@@ -1004,9 +1087,7 @@ class PersistenceStore {
     const next = this.state.producers.filter((p) => p.id !== id);
     await localDb.producers.delete(id);
     this.emit({ producers: next });
-    if (this.state.user && navigator.onLine) {
-      await this.deleteRemoteMasterEntity(`PRODUCER_${id}`);
-    }
+    await this.deleteRemoteMasterEntity(`PRODUCER_${id}`, 'PRODUCER', id);
   }
 
   async saveAgent(agent: Agent): Promise<void> {
@@ -1019,14 +1100,19 @@ class PersistenceStore {
     await localDb.agents.put(agent);
     this.emit({ agents: next });
 
+    const ts = Date.now();
+    const docId = `AGENT_${agent.id}`;
+    const payload = {
+      id: agent.id,
+      name: agent.name,
+      phone: agent.phone,
+      percent: agent.percent,
+      updatedAt: ts,
+    };
     if (this.state.user && navigator.onLine) {
-      await this.uploadMasterEntity(`AGENT_${agent.id}`, 'AGENT', {
-        id: agent.id,
-        name: agent.name,
-        phone: agent.phone,
-        percent: agent.percent,
-        updatedAt: Date.now(),
-      });
+      await this.uploadMasterEntity(docId, 'AGENT', payload);
+    } else {
+      await this.enqueueMasterUpsert(docId, 'AGENT', payload, ts);
     }
   }
 
@@ -1034,9 +1120,7 @@ class PersistenceStore {
     const next = this.state.agents.filter((a) => a.id !== id);
     await localDb.agents.delete(id);
     this.emit({ agents: next });
-    if (this.state.user && navigator.onLine) {
-      await this.deleteRemoteMasterEntity(`AGENT_${id}`);
-    }
+    await this.deleteRemoteMasterEntity(`AGENT_${id}`, 'AGENT', id);
   }
 
   async saveAgentPayment(payment: AgentPayment): Promise<void> {
@@ -1049,8 +1133,11 @@ class PersistenceStore {
     await localDb.agentPayments.put(p);
     this.emit({ agentPayments: next });
 
+    const docId = `AGENT_PAYMENT_${p.id}`;
     if (this.state.user && navigator.onLine) {
-      await this.uploadMasterEntity(`AGENT_PAYMENT_${p.id}`, 'AGENT_PAYMENT', p);
+      await this.uploadMasterEntity(docId, 'AGENT_PAYMENT', p);
+    } else {
+      await this.enqueueMasterUpsert(docId, 'AGENT_PAYMENT', p, p.updatedAt);
     }
   }
 
@@ -1058,9 +1145,7 @@ class PersistenceStore {
     const next = this.state.agentPayments.filter((p) => p.id !== id);
     await localDb.agentPayments.delete(id);
     this.emit({ agentPayments: next });
-    if (this.state.user && navigator.onLine) {
-      await this.deleteRemoteMasterEntity(`AGENT_PAYMENT_${id}`);
-    }
+    await this.deleteRemoteMasterEntity(`AGENT_PAYMENT_${id}`, 'AGENT_PAYMENT', id);
   }
 
   async saveConfig(newConfig: AppConfig): Promise<void> {
@@ -1075,6 +1160,8 @@ class PersistenceStore {
 
     if (this.state.user && navigator.onLine) {
       await this.uploadMasterEntity('APP_CONFIG_default', 'APP_CONFIG', cfg);
+    } else {
+      await this.enqueueMasterUpsert('APP_CONFIG_default', 'APP_CONFIG', cfg, cfg.updatedAt);
     }
   }
 
@@ -1089,6 +1176,11 @@ class PersistenceStore {
 
     try {
       await setDoc(doc(db, 'travels', docId), dict, { merge: true });
+      const currentInState = this.state.travels.find((t) => t.id === travel.id);
+      if (currentInState && currentInState.updatedAt > travel.updatedAt) {
+        // Un cambio más reciente ocurrió mientras se subía; no pisar isDirty.
+        return;
+      }
       const cleanTravel: Travel = { ...travel, rawDocId: docId, isDirty: false };
       await localDb.travels.put(cleanTravel);
       const nextTravels = this.state.travels.map((t) => (t.id === travel.id ? cleanTravel : t));
@@ -1104,33 +1196,58 @@ class PersistenceStore {
     }
   }
 
-  private async uploadMasterEntity(id: string, type: string, entity: unknown): Promise<void> {
+  private async uploadMasterEntity(
+    id: string,
+    type: PendingMasterUpsert['entityType'],
+    entity: unknown
+  ): Promise<void> {
     const user = this.state.user;
-    if (!user) return;
+    const payloadJson = JSON.stringify(entity);
+    const updatedAt = Date.now();
+    if (!user) {
+      await localDb.pendingMasterUpserts.put({ docId: id, entityType: type, payloadJson, updatedAt });
+      return;
+    }
     try {
       await setDoc(
         doc(db, 'master_data', id),
         {
           id,
           type,
-          data: JSON.stringify(entity),
-          updatedAt: Date.now(),
+          data: payloadJson,
+          updatedAt,
           userId: user.uid,
         },
         { merge: true }
       );
+      await localDb.pendingMasterUpserts.delete(id);
     } catch (err) {
-      console.warn(`Error subiendo master_data ${id}:`, err);
+      console.warn(`Error subiendo master_data ${id}, encolando upsert:`, err);
+      await localDb.pendingMasterUpserts.put({ docId: id, entityType: type, payloadJson, updatedAt });
     }
   }
 
-  private async deleteRemoteMasterEntity(id: string): Promise<void> {
-    if (!this.state.user) return;
-    try {
-      await deleteDoc(doc(db, 'master_data', id));
-    } catch (err) {
-      console.warn(`Error eliminando master_data ${id}:`, err);
+  private async deleteRemoteMasterEntity(
+    id: string,
+    entityType: PendingDelete['entityType'],
+    numericId: number
+  ): Promise<void> {
+    if (this.state.user && navigator.onLine) {
+      try {
+        await deleteDoc(doc(db, 'master_data', id));
+        await localDb.pendingMasterUpserts.delete(id);
+        return;
+      } catch (err) {
+        console.warn(`Error eliminando master_data ${id}, encolando tombstone:`, err);
+      }
     }
+    await this.queuePendingDelete({
+      collection: 'master_data',
+      docId: id,
+      entityType,
+      numericId,
+      deletedAt: Date.now(),
+    });
   }
 
   async syncAll(opts: { forceFullSync?: boolean; bypassCooldown?: boolean } = {}): Promise<SyncResult> {
@@ -1184,8 +1301,41 @@ class PersistenceStore {
     const syncStartTime = Date.now();
 
     try {
-      // 1. Subir viajes locales pendientes (isDirty) si hay usuario autenticado
+      // 1. Vaciar cola de borrados (tombstones), upserts maestros y viajes locales pendientes
+      const uploadedTravelVersions = new Map<number, number>();
       if (user) {
+        const pendingDeletes = await localDb.pendingDeletes.toArray();
+        for (const del of pendingDeletes) {
+          try {
+            await deleteDoc(doc(db, del.collection, del.docId));
+            if (del.id !== undefined) {
+              await localDb.pendingDeletes.delete(del.id);
+            }
+          } catch (err) {
+            console.warn(`No se pudo procesar tombstone ${del.collection}/${del.docId}:`, err);
+          }
+        }
+
+        const pendingMaster = await localDb.pendingMasterUpserts.toArray();
+        for (const op of pendingMaster) {
+          try {
+            await setDoc(
+              doc(db, 'master_data', op.docId),
+              {
+                id: op.docId,
+                type: op.entityType,
+                data: op.payloadJson,
+                updatedAt: op.updatedAt,
+                userId: user.uid,
+              },
+              { merge: true }
+            );
+            await localDb.pendingMasterUpserts.delete(op.docId);
+          } catch (err) {
+            console.warn(`No se pudo subir master_data pendiente ${op.docId}:`, err);
+          }
+        }
+
         for (const t of this.state.travels) {
           if (t.isDirty) {
             const ts = t.updatedAt > 0 ? t.updatedAt : syncStartTime;
@@ -1193,6 +1343,7 @@ class PersistenceStore {
             await setDoc(doc(db, 'travels', docId), travelToFirestoreDict(t, user.uid, ts), {
               merge: true,
             });
+            uploadedTravelVersions.set(t.id, t.updatedAt);
           }
         }
       }
@@ -1355,16 +1506,39 @@ class PersistenceStore {
         return Array.from(map.values());
       };
 
-      let nextDrivers = mergeById(this.state.drivers, downloadedDrivers).filter((d) => !isDummyDriver(d));
-      let nextTrailers = mergeById(this.state.trailers, downloadedTrailers).filter((t) => !isDummyTrailer(t));
-      let nextProducers = mergeById(this.state.producers, downloadedProducers).filter((p) => !isDummyProducer(p));
-      let nextAgents = mergeById(this.state.agents, downloadedAgents).filter((a) => !isDummyAgent(a));
-      const nextPayments = mergeById(this.state.agentPayments, downloadedPayments);
+      const remainingDeletes = await localDb.pendingDeletes.toArray();
+      const deletedIdsByType = (type: PendingDelete['entityType']) =>
+        new Set(remainingDeletes.filter((d) => d.entityType === type).map((d) => d.numericId));
+      const deletedTravels = deletedIdsByType('TRAVEL');
+      const deletedTrucks = deletedIdsByType('TRUCK');
+      const deletedDrivers = deletedIdsByType('DRIVER');
+      const deletedTrailers = deletedIdsByType('TRAILER');
+      const deletedProducers = deletedIdsByType('PRODUCER');
+      const deletedAgents = deletedIdsByType('AGENT');
+      const deletedPayments = deletedIdsByType('AGENT_PAYMENT');
+
+      let nextDrivers = mergeById(this.state.drivers, downloadedDrivers).filter(
+        (d) => !isDummyDriver(d) && !deletedDrivers.has(d.id)
+      );
+      let nextTrailers = mergeById(this.state.trailers, downloadedTrailers).filter(
+        (t) => !isDummyTrailer(t) && !deletedTrailers.has(t.id)
+      );
+      let nextProducers = mergeById(this.state.producers, downloadedProducers).filter(
+        (p) => !isDummyProducer(p) && !deletedProducers.has(p.id)
+      );
+      let nextAgents = mergeById(this.state.agents, downloadedAgents).filter(
+        (a) => !isDummyAgent(a) && !deletedAgents.has(a.id)
+      );
+      const nextPayments = mergeById(this.state.agentPayments, downloadedPayments).filter(
+        (p) => !deletedPayments.has(p.id)
+      );
 
       const resolvedTrucks = truckPayloads
         .map((item) => normalizeTruck(item.payload, nextDrivers, nextTrailers, item.docId))
         .filter((t) => t.id && !isDummyTruck(t));
-      let nextTrucks = mergeById(this.state.trucks, resolvedTrucks).filter((t) => !isDummyTruck(t));
+      let nextTrucks = mergeById(this.state.trucks, resolvedTrucks).filter(
+        (t) => !isDummyTruck(t) && !deletedTrucks.has(t.id)
+      );
 
       // 3. Procesar travels descargados (y puente con KmpTravelLocalDb si existe)
       const remoteTravels: Travel[] = [];
@@ -1393,7 +1567,8 @@ class PersistenceStore {
         travelsMap.set(bt.id, bt);
       }
       for (const t of this.state.travels) {
-        travelsMap.set(t.id, user ? { ...t, isDirty: false } : t);
+        const wasUploadedSameVersion = user && (!t.isDirty || uploadedTravelVersions.get(t.id) === t.updatedAt);
+        travelsMap.set(t.id, wasUploadedSameVersion ? { ...t, isDirty: false } : t);
       }
 
       for (const remote of remoteTravels) {
@@ -1454,9 +1629,9 @@ class PersistenceStore {
         }
       }
 
-      const nextTravels = Array.from(travelsMap.values()).sort((a, b) =>
-        a.date < b.date ? 1 : a.date > b.date ? -1 : b.id - a.id
-      );
+      const nextTravels = Array.from(travelsMap.values())
+        .filter((t) => !deletedTravels.has(t.id))
+        .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : b.id - a.id));
 
       await localDb.transaction(
         'rw',
@@ -1482,11 +1657,23 @@ class PersistenceStore {
         }
       );
 
-      localStorage.setItem(LAST_MASTER_TS_KEY, String(Math.max(maxMasterUpdatedAt, syncStartTime)));
+      if (maxMasterUpdatedAt > storedMasterTs) {
+        localStorage.setItem(LAST_MASTER_TS_KEY, String(maxMasterUpdatedAt));
+      }
       if (user) {
-        localStorage.setItem(LAST_TRAVELS_TS_KEY, String(Math.max(maxTravelUpdatedAt, syncStartTime)));
+        if (maxTravelUpdatedAt > storedTravelsTs) {
+          localStorage.setItem(LAST_TRAVELS_TS_KEY, String(maxTravelUpdatedAt));
+        }
         if (shouldFetchProveedores && proveedoresSnap) {
-          localStorage.setItem(LAST_PROVEEDORES_TS_KEY, String(syncStartTime));
+          let maxProvTs = storedProvTs;
+          proveedoresSnap.forEach((docSnap) => {
+            const d = docSnap.data() as Record<string, unknown>;
+            const upd = toNum(d.updatedAt, 0);
+            if (upd > maxProvTs) maxProvTs = upd;
+          });
+          if (maxProvTs > storedProvTs) {
+            localStorage.setItem(LAST_PROVEEDORES_TS_KEY, String(maxProvTs));
+          }
         }
       }
 
@@ -1667,6 +1854,8 @@ class PersistenceStore {
         localDb.agents,
         localDb.agentPayments,
         localDb.config,
+        localDb.pendingDeletes,
+        localDb.pendingMasterUpserts,
       ],
       async () => {
         await localDb.travels.clear();
@@ -1677,10 +1866,13 @@ class PersistenceStore {
         await localDb.agents.clear();
         await localDb.agentPayments.clear();
         await localDb.config.clear();
+        await localDb.pendingDeletes.clear();
+        await localDb.pendingMasterUpserts.clear();
       }
     );
     localStorage.setItem(LAST_MASTER_TS_KEY, '0');
     localStorage.setItem(LAST_TRAVELS_TS_KEY, '0');
+    localStorage.setItem(LAST_PROVEEDORES_TS_KEY, '0');
     this.lastSyncSuccessAt = 0;
 
     this.emit({
