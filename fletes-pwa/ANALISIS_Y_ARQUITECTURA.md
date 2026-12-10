@@ -123,3 +123,8 @@ npm run build
 # Tests unitarios de dominio, motor y utilidades de fletes-pwa
 npm run test:fletes
 ```
+
+### Despliegue en Producción (Hostinger VPS)
+- **URL:** `https://frigorificopampa.tech/fletes/`
+- **Acceso SSH en Mac:** alias `hostinger` (`187.41.99.58`, usuario `root`, clave `~/.ssh/id_ed25519` desbloqueada en `ssh-agent` / macOS Keychain mediante `ssh-add --apple-use-keychain ~/.ssh/id_ed25519`).
+- **Procedimiento:** ver [GUIA_ACTUALIZACION_DEPLOY.md](../GUIA_ACTUALIZACION_DEPLOY.md) (`git push origin main` + `ssh hostinger "cd /var/www/webapp && git checkout dist/index.html && git pull origin main && npm install && npm run build && chown -R nobody:nogroup /var/www/webapp && pkill -9 -f lsnode ; systemctl restart lsws"`).

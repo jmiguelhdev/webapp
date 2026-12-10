@@ -5,11 +5,12 @@ Esta guía detalla cómo actualizar la aplicación **Frigorífico Pampa WebApp**
 ---
 
 ## 📌 Datos de Producción
-- **Dominio:** [https://frigorificopampa.tech](https://frigorificopampa.tech)
+- **Dominio:** [https://frigorificopampa.tech](https://frigorificopampa.tech) (y PWA Fletes en [https://frigorificopampa.tech/fletes/](https://frigorificopampa.tech/fletes/))
 - **IP VPS:** `187.41.99.58`
 - **Ruta de la App en el Servidor:** `/var/www/webapp`
 - **Usuario de ejecución:** `nobody:nogroup` (OpenLiteSpeed Node runner)
 - **Alias SSH configurado:** `hostinger`
+- **Clave SSH en Mac:** `~/.ssh/id_ed25519` (protegida con *passphrase*; cargarla en Keychain de macOS con `ssh-add --apple-use-keychain ~/.ssh/id_ed25519`, sin guardar la *passphrase* en el repositorio)
 
 ---
 
@@ -114,8 +115,11 @@ Host hostinger frigorifico
     HostName 187.41.99.58
     User root
     IdentityFile ~/.ssh/id_ed25519
+    AddKeysToAgent yes
+    UseKeychain yes
 EOF
 chmod 600 ~/.ssh/config
+ssh-add --apple-use-keychain ~/.ssh/id_ed25519
 ```
 
 ¡Listo! A partir de ese momento, desde tu Mac solo escribirás:
@@ -179,8 +183,14 @@ EOF
 1. **Verificar que el servicio responda localmente:**
    ```bash
    curl -Is https://frigorificopampa.tech
+   curl -Is https://frigorificopampa.tech/fletes/
    ```
-   Debe devolver `HTTP/2 200`.
+   Ambos deben devolver `HTTP/2 200`.
+
+2. **Ejecutar tests unitarios de `fletes-pwa`:**
+   ```bash
+   npm --prefix /var/www/webapp run test:fletes
+   ```
 
 2. **Verificar el proceso Node activo:**
    ```bash
