@@ -353,8 +353,8 @@ export const FleetView: React.FC<{
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           {store.drivers.map((drv) => (
             <div key={drv.id} className="t-card">
-              <div className="t-row-between">
-                <div>
+              <div className="t-row-between" style={{ flexWrap: 'wrap', gap: 10, alignItems: 'flex-start' }}>
+                <div style={{ minWidth: 0, flex: '1 1 200px' }}>
                   <div style={{ fontWeight: 600, fontSize: '0.92rem', color: 'var(--t-text-primary)' }}>
                     {drv.name}
                   </div>
@@ -367,7 +367,7 @@ export const FleetView: React.FC<{
                     Licencia/Tel: {drv.license || '-'}
                   </div>
                 </div>
-                <div style={{ display: 'flex', gap: 8 }}>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginLeft: 'auto' }}>
                   <button
                     type="button"
                     className="t-btn t-btn-sm"
@@ -409,9 +409,9 @@ export const FleetView: React.FC<{
             const exp = isTrailerExpiring(trl, 15);
             return (
               <div key={trl.id} className="t-card">
-                <div className="t-row-between">
-                  <div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <div className="t-row-between" style={{ flexWrap: 'wrap', gap: 10, alignItems: 'flex-start' }}>
+                  <div style={{ minWidth: 0, flex: '1 1 200px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                       <span style={{ fontWeight: 600, fontSize: '0.92rem', color: 'var(--t-text-primary)' }}>
                         {trl.name}
                       </span>
@@ -430,6 +430,18 @@ export const FleetView: React.FC<{
                       >
                         {trl.type === 'DOUBLE' ? 'Doble' : 'Simple'}
                       </span>
+                      {exp && (
+                        <span
+                          className="t-badge tabular-nums"
+                          style={{
+                            background: 'var(--t-rose-bg)',
+                            color: 'var(--t-rose-text)',
+                            borderColor: 'var(--t-rose-border)',
+                          }}
+                        >
+                          Vence pronto
+                        </span>
+                      )}
                     </div>
 
                     <div
@@ -442,19 +454,7 @@ export const FleetView: React.FC<{
                     </div>
                   </div>
 
-                  <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                    {exp && (
-                      <span
-                        className="t-badge tabular-nums"
-                        style={{
-                          background: 'var(--t-rose-bg)',
-                          color: 'var(--t-rose-text)',
-                          borderColor: 'var(--t-rose-border)',
-                        }}
-                      >
-                        Vence pronto
-                      </span>
-                    )}
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginLeft: 'auto' }}>
                     <button
                       type="button"
                       className="t-btn t-btn-sm"
