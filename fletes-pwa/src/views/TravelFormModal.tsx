@@ -19,6 +19,7 @@ import {
   getDistanceKm,
   getDriverCost,
   getEffectiveYield,
+  getExpiringDocumentsAlertList,
   getFinalCostPerKg,
   getFleteCalculationDetail,
   getFleteCost,
@@ -379,8 +380,81 @@ export const TravelFormModal: React.FC<{
                 t.trailer?.type === 'DOUBLE' ? 'Doble' : 'Simple'
               })`
             }
+            getBadge={(t) => {
+              const docAlerts = getExpiringDocumentsAlertList(
+                [t],
+                t.trailer?.id ? [t.trailer] : [],
+                15
+              );
+              if (docAlerts.length === 0) return null;
+              const minDays = docAlerts[0].daysRemaining;
+              const hasExpired = minDays <= 0;
+              return {
+                label: hasExpired
+                  ? `⚠️ ${docAlerts.length} vencido${docAlerts.length > 1 ? 's' : ''}`
+                  : `⚠️ Vence en ${minDays}d`,
+                tone: hasExpired ? 'danger' : 'warning',
+              };
+            }}
             getSearchTerms={(t) => [t.name, t.licensePlate, t.driver?.name || '']}
           />
+
+          {(() => {
+            if (!form.truck?.id) return null;
+            const selectedAlerts = getExpiringDocumentsAlertList(
+              [form.truck],
+              form.truck.trailer?.id ? [form.truck.trailer] : [],
+              15
+            );
+            if (selectedAlerts.length === 0) return null;
+            const urgent = selectedAlerts.some((a) => a.daysRemaining <= 0);
+            return (
+              <div
+                className="t-card"
+                style={{
+                  padding: '10px 12px',
+                  borderColor: urgent ? 'var(--t-rose-border)' : 'var(--t-amber-border)',
+                  background: urgent ? 'var(--t-rose-bg)' : 'var(--t-amber-bg)',
+                  fontSize: '0.78rem',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 4,
+                }}
+              >
+                <div
+                  style={{
+                    fontWeight: 600,
+                    color: urgent ? 'var(--t-rose-text)' : 'var(--t-amber-text)',
+                  }}
+                >
+                  ⚠️ Documentación de la unidad ({selectedAlerts.length})
+                </div>
+                {selectedAlerts.map((a) => (
+                  <div
+                    key={`${a.entityType}_${a.documentName}_${a.expirationDate}`}
+                    className="t-row-between tabular-nums"
+                    style={{ color: 'var(--t-text-primary)', fontSize: '0.74rem' }}
+                  >
+                    <span>
+                      {a.documentName} ({a.entityName})
+                    </span>
+                    <span
+                      style={{
+                        fontWeight: 600,
+                        color: a.daysRemaining <= 0 ? 'var(--t-rose-text)' : 'var(--t-amber-text)',
+                      }}
+                    >
+                      {a.daysRemaining < 0
+                        ? `Vencido hace ${Math.abs(a.daysRemaining)}d`
+                        : a.daysRemaining === 0
+                        ? 'Vence hoy'
+                        : `Vence en ${a.daysRemaining}d`}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            );
+          })()}
         </div>
 
         {/* Odometers & OCR */}

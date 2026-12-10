@@ -229,6 +229,7 @@ export function SearchablePicker<T extends { id: number }>({
   getTitle,
   getSubtitle,
   getSearchTerms,
+  getBadge,
   placeholder = 'Seleccionar...',
   allowClear = false,
   emptyLabel = 'Ninguno / Todos',
@@ -240,6 +241,7 @@ export function SearchablePicker<T extends { id: number }>({
   getTitle: (item: T) => string;
   getSubtitle?: (item: T) => string;
   getSearchTerms: (item: T) => string[];
+  getBadge?: (item: T) => { label: string; tone?: 'danger' | 'warning' } | null;
   placeholder?: string;
   allowClear?: boolean;
   emptyLabel?: string;
@@ -482,6 +484,7 @@ export function SearchablePicker<T extends { id: number }>({
                   filtered.map((item) => {
                     const isSelected = item.id === selectedId;
                     const sub = getSubtitle ? getSubtitle(item) : '';
+                    const badge = getBadge ? getBadge(item) : null;
                     return (
                       <button
                         key={item.id}
@@ -496,7 +499,7 @@ export function SearchablePicker<T extends { id: number }>({
                         }}
                         onClick={() => handleSelect(item.id)}
                       >
-                        <div className="t-row-between">
+                        <div className="t-row-between" style={{ gap: 8, flexWrap: 'wrap' }}>
                           <span
                             style={{
                               fontWeight: isSelected ? 600 : 500,
@@ -506,19 +509,34 @@ export function SearchablePicker<T extends { id: number }>({
                           >
                             {getTitle(item)}
                           </span>
-                          {isSelected && (
-                            <span
-                              className="t-badge tabular-nums"
-                              style={{
-                                background: 'var(--t-emerald-bg)',
-                                color: 'var(--t-emerald-text)',
-                                borderColor: 'var(--t-emerald-border)',
-                                fontSize: '0.68rem',
-                              }}
-                            >
-                              Seleccionado ✓
-                            </span>
-                          )}
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                            {badge && (
+                              <span
+                                className="t-badge tabular-nums"
+                                style={{
+                                  background: badge.tone === 'danger' ? 'var(--t-rose-bg)' : 'var(--t-amber-bg)',
+                                  color: badge.tone === 'danger' ? 'var(--t-rose-text)' : 'var(--t-amber-text)',
+                                  borderColor: badge.tone === 'danger' ? 'var(--t-rose-border)' : 'var(--t-amber-border)',
+                                  fontSize: '0.68rem',
+                                }}
+                              >
+                                {badge.label}
+                              </span>
+                            )}
+                            {isSelected && (
+                              <span
+                                className="t-badge tabular-nums"
+                                style={{
+                                  background: 'var(--t-emerald-bg)',
+                                  color: 'var(--t-emerald-text)',
+                                  borderColor: 'var(--t-emerald-border)',
+                                  fontSize: '0.68rem',
+                                }}
+                              >
+                                Seleccionado ✓
+                              </span>
+                            )}
+                          </div>
                         </div>
                         {sub && (
                           <div

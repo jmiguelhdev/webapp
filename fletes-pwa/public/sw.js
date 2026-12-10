@@ -1,4 +1,4 @@
-const CACHE_NAME = 'iosfletes-pwa-v2';
+const CACHE_NAME = 'iosfletes-pwa-v3';
 const APP_SHELL = [
   '/fletes/',
   '/fletes/index.html',
@@ -18,7 +18,12 @@ self.addEventListener('install', (event) => {
       }
     })
   );
-  self.skipWaiting();
+});
+
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
 });
 
 self.addEventListener('activate', (event) => {

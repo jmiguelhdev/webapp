@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { persistence } from './services/persistence';
 import { TerminalHaptics } from './utils/formatters';
 import { ToastBanner } from './components/TerminalUI';
@@ -20,6 +20,60 @@ export const App: React.FC = () => {
   const store = useSyncExternalStore(persistence.subscribe, persistence.getSnapshot);
   const [activeTab, setActiveTab] = useState<AppTab>('travels');
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [waitingWorker, setWaitingWorker] = useState<ServiceWorker | null>(null);
+  const reloadingRef = useRef(false);
+
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    let active = true;
+    let regRef: ServiceWorkerRegistration | null = null;
+    let onUpdateFound: (() => void) | null = null;
+
+    const onControllerChange = () => {
+      if (reloadingRef.current) return;
+      reloadingRef.current = true;
+      window.location.reload();
+    };
+    navigator.serviceWorker.addEventListener('controllerchange', onControllerChange);
+
+    void navigator.serviceWorker.getRegistration('/fletes/').then((reg) => {
+      if (!active || !reg) return;
+      regRef = reg;
+      if (reg.waiting) {
+        setWaitingWorker(reg.waiting);
+      }
+      onUpdateFound = () => {
+        const installing = reg.installing;
+        if (!installing) return;
+        installing.addEventListener('statechange', () => {
+          if (
+            installing.state === 'installed' &&
+            navigator.serviceWorker.controller &&
+            active
+          ) {
+            setWaitingWorker(reg.waiting || installing);
+          }
+        });
+      };
+      reg.addEventListener('updatefound', onUpdateFound);
+    });
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible' && regRef) {
+        void regRef.update().catch(() => undefined);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
+    return () => {
+      active = false;
+      navigator.serviceWorker.removeEventListener('controllerchange', onControllerChange);
+      document.removeEventListener('visibilitychange', onVisibility);
+      if (regRef && onUpdateFound) {
+        regRef.removeEventListener('updatefound', onUpdateFound);
+      }
+    };
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -124,6 +178,34 @@ export const App: React.FC = () => {
 
       {/* Main Content Area */}
       <main className="terminal-main">
+        {waitingWorker && (
+          <div
+            className="t-card t-row-between"
+            role="status"
+            style={{
+              borderColor: 'var(--t-emerald-border)',
+              background: 'var(--t-emerald-bg)',
+              flexWrap: 'wrap',
+              gap: 10,
+              padding: '10px 14px',
+            }}
+          >
+            <div style={{ fontSize: '0.82rem', color: 'var(--t-emerald-text)', fontWeight: 500 }}>
+              Nueva versión del servidor disponible.
+            </div>
+            <button
+              type="button"
+              className="t-btn t-btn-green t-btn-filled t-btn-sm"
+              onClick={() => {
+                TerminalHaptics.click();
+                waitingWorker.postMessage({ type: 'SKIP_WAITING' });
+              }}
+            >
+              Actualizar ahora
+            </button>
+          </div>
+        )}
+
         {!store.authLoading && !store.user && (
           <div
             className="t-card t-row-between"

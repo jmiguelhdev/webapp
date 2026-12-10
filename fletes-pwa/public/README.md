@@ -4,9 +4,9 @@
 Service Worker asset (`sw.js`) providing offline caching, app-shell precaching, and fetch routing for the `fletes-pwa` Progressive Web App under `/fletes/`.
 
 ## Interface
-- `[sw.js:CACHE_NAME]`: Active CacheStorage bucket name (`'iosfletes-pwa-v2'`).
+- `[sw.js:CACHE_NAME]`: Active CacheStorage bucket name (`'iosfletes-pwa-v3'`).
 - `[sw.js:APP_SHELL]`: Precached shell URL array (`'/fletes/'`, `'/fletes/index.html'`, `'/fletes/manifest.json'`, `'/fletes/app-icon.png'`, `'/fletes/piola-emblem.png'`, `'/fletes/piola-logo.jpg'`).
-- `[sw.js:self.addEventListener('install')]`: Precaches `APP_SHELL` into `CACHE_NAME` and calls `self.skipWaiting()`.
+- `[sw.js:self.addEventListener('message')]`: Listens for `{ type: 'SKIP_WAITING' }` to activate a waiting Service Worker on user request.
 - `[sw.js:self.addEventListener('activate')]`: Prunes stale `'iosfletes-pwa-*'` caches and calls `self.clients.claim()`.
 - `[sw.js:self.addEventListener('fetch')]`: Routes same-origin `GET` requests under `/fletes` (network-first with offline fallback for `navigate`, cache-first for `/fletes/assets/`, stale-while-revalidate for other `/fletes/` paths).
 
