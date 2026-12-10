@@ -35,6 +35,59 @@ export const Formatters = {
     return getDecimalFormatter(decimals).format(safe);
   },
 
+  formatGroupedInput(
+    raw: string,
+    allowDecimals = true,
+    maxDecimals = 2
+  ): { formatted: string; numericValue: number } {
+    const cleaned = (raw || '').replace(allowDecimals ? /[^\d,]/g : /\D/g, '');
+    if (!cleaned) return { formatted: '', numericValue: 0 };
+
+    if (!allowDecimals) {
+      const intDigits = cleaned.replace(/^0+(?=\d)/, '');
+      const formatted = intDigits.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+      return { formatted, numericValue: Number(intDigits) || 0 };
+    }
+
+    const commaIdx = cleaned.indexOf(',');
+    let rawInt = commaIdx >= 0 ? cleaned.slice(0, commaIdx) : cleaned;
+    const rawDec = commaIdx >= 0 ? cleaned.slice(commaIdx + 1).replace(/,/g, '').slice(0, maxDecimals) : '';
+
+    if (rawInt.length > 1) {
+      rawInt = rawInt.replace(/^0+(?=\d)/, '');
+    }
+    if (!rawInt && commaIdx >= 0) {
+      rawInt = '0';
+    }
+
+    const groupedInt = rawInt.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+    const formatted = commaIdx >= 0 ? `${groupedInt},${rawDec}` : groupedInt;
+    const numericStr = commaIdx >= 0 ? `${rawInt}.${rawDec || '0'}` : rawInt;
+    const numericValue = Number(numericStr);
+    return {
+      formatted,
+      numericValue: Number.isFinite(numericValue) ? numericValue : 0,
+    };
+  },
+
+  formatNumberForInput(
+    value: number,
+    allowDecimals = true,
+    maxDecimals = 2,
+    showZero = false
+  ): string {
+    if (!Number.isFinite(value)) return '';
+    if (value === 0 && !showZero) return '';
+    const factor = 10 ** Math.max(0, maxDecimals);
+    const rounded = allowDecimals ? Math.round(value * factor) / factor : Math.trunc(value);
+    const [intPart, decPart] = String(rounded).split('.');
+    const groupedInt = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+    if (allowDecimals && decPart) {
+      return `${groupedInt},${decPart}`;
+    }
+    return groupedInt;
+  },
+
   currencyCompact(value: number): string {
     const safe = Number.isFinite(value) ? value : 0;
     const absVal = Math.abs(safe);

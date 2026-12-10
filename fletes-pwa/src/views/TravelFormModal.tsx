@@ -50,6 +50,7 @@ import { Formatters, TerminalHaptics } from '../utils/formatters';
 import {
   MetricCard,
   ModalSheet,
+  NumericInput,
   OdometerScanModal,
   PromptDialog,
   SearchablePicker,
@@ -474,13 +475,9 @@ export const TravelFormModal: React.FC<{
                   📷 OCR
                 </button>
               </div>
-              <input
-                type="number"
-                step="any"
-                inputMode="decimal"
-                className="t-input tabular-nums"
-                value={form.kmOnOrigin || ''}
-                onChange={(e) => setForm({ ...form, kmOnOrigin: Number(e.target.value) || 0 })}
+              <NumericInput
+                value={form.kmOnOrigin}
+                onChangeValue={(val) => setForm({ ...form, kmOnOrigin: val })}
               />
             </div>
 
@@ -496,13 +493,9 @@ export const TravelFormModal: React.FC<{
                   📷 OCR
                 </button>
               </div>
-              <input
-                type="number"
-                step="any"
-                inputMode="decimal"
-                className="t-input tabular-nums"
-                value={form.kmOnDestination || ''}
-                onChange={(e) => setForm({ ...form, kmOnDestination: Number(e.target.value) || 0 })}
+              <NumericInput
+                value={form.kmOnDestination}
+                onChangeValue={(val) => setForm({ ...form, kmOnDestination: val })}
               />
             </div>
           </div>
@@ -520,25 +513,17 @@ export const TravelFormModal: React.FC<{
                   📷 OCR
                 </button>
               </div>
-              <input
-                type="number"
-                step="any"
-                inputMode="decimal"
-                className="t-input tabular-nums"
-                value={form.kmOnPump || ''}
-                onChange={(e) => setForm({ ...form, kmOnPump: Number(e.target.value) || 0 })}
+              <NumericInput
+                value={form.kmOnPump}
+                onChangeValue={(val) => setForm({ ...form, kmOnPump: val })}
               />
             </div>
 
             <div className="t-field">
               <label className="t-label">Litros Cargados</label>
-              <input
-                type="number"
-                step="any"
-                inputMode="decimal"
-                className="t-input tabular-nums"
-                value={form.litersOnPump || ''}
-                onChange={(e) => setForm({ ...form, litersOnPump: Number(e.target.value) || 0 })}
+              <NumericInput
+                value={form.litersOnPump}
+                onChangeValue={(val) => setForm({ ...form, litersOnPump: val })}
               />
             </div>
           </div>
@@ -546,31 +531,22 @@ export const TravelFormModal: React.FC<{
           <div className="kpi-grid-3">
             <div className="t-field">
               <label className="t-label">Tarifa Flete $/km</label>
-              <input
-                type="number"
-                step="any"
-                inputMode="decimal"
-                className="t-input tabular-nums"
-                value={form.pricePerKm || ''}
-                onChange={(e) => setForm({ ...form, pricePerKm: Number(e.target.value) || 0 })}
+              <NumericInput
+                value={form.pricePerKm}
+                onChangeValue={(val) => setForm({ ...form, pricePerKm: val })}
               />
             </div>
             <div className="t-field">
               <label className="t-label">
                 Chofer $/km ({form.truck?.trailer?.type === 'DOUBLE' ? 'Doble' : 'Simple'})
               </label>
-              <input
-                type="number"
-                step="any"
-                inputMode="decimal"
-                className="t-input tabular-nums"
+              <NumericInput
                 value={
                   form.truck?.trailer?.type === 'DOUBLE'
-                    ? form.driverPricePerKmDouble || ''
-                    : form.driverPricePerKmSimple || ''
+                    ? form.driverPricePerKmDouble
+                    : form.driverPricePerKmSimple
                 }
-                onChange={(e) => {
-                  const val = Number(e.target.value) || 0;
+                onChangeValue={(val) => {
                   if (form.truck?.trailer?.type === 'DOUBLE') {
                     setForm({ ...form, driverPricePerKmDouble: val });
                   } else {
@@ -581,13 +557,9 @@ export const TravelFormModal: React.FC<{
             </div>
             <div className="t-field">
               <label className="t-label">Gasoil $/L</label>
-              <input
-                type="number"
-                step="any"
-                inputMode="decimal"
-                className="t-input tabular-nums"
-                value={form.fuelPrice || ''}
-                onChange={(e) => setForm({ ...form, fuelPrice: Number(e.target.value) || 0 })}
+              <NumericInput
+                value={form.fuelPrice}
+                onChangeValue={(val) => setForm({ ...form, fuelPrice: val })}
               />
             </div>
           </div>
@@ -615,14 +587,10 @@ export const TravelFormModal: React.FC<{
                     </option>
                   ))}
                 </select>
-                <input
-                  type="number"
-                  step="any"
-                  inputMode="decimal"
-                  className="t-input tabular-nums"
+                <NumericInput
                   placeholder="Monto $"
-                  value={exp.amount || ''}
-                  onChange={(e) => updateExpense(exp.id, { amount: Number(e.target.value) || 0 })}
+                  value={exp.amount}
+                  onChangeValue={(val) => updateExpense(exp.id, { amount: val })}
                 />
               </div>
               <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
@@ -690,17 +658,13 @@ export const TravelFormModal: React.FC<{
             <div className="kpi-grid-2">
               <div className="t-field">
                 <label className="t-label">Achique Global ($)</label>
-                <input
-                  type="number"
-                  step="any"
-                  inputMode="decimal"
-                  className="t-input tabular-nums"
-                  value={form.buy.totalReduce || ''}
-                  onChange={(e) =>
+                <NumericInput
+                  value={form.buy.totalReduce}
+                  onChangeValue={(val) =>
                     setForm((prev) =>
                       recalculateBuy({
                         ...prev,
-                        buy: { ...prev.buy, totalReduce: Number(e.target.value) || 0 },
+                        buy: { ...prev.buy, totalReduce: val },
                       })
                     )
                   }
@@ -728,14 +692,9 @@ export const TravelFormModal: React.FC<{
                     Prorratear
                   </button>
                 </div>
-                <input
-                  type="number"
-                  step="any"
-                  inputMode="decimal"
-                  className="t-input tabular-nums"
-                  value={form.kgFaenaTotal || form.buy.kgFaenaGlobal || ''}
-                  onChange={(e) => {
-                    const val = Number(e.target.value) || 0;
+                <NumericInput
+                  value={form.kgFaenaTotal || form.buy.kgFaenaGlobal}
+                  onChangeValue={(val) => {
                     setForm((prev) => ({
                       ...prev,
                       kgFaenaTotal: val,
@@ -817,39 +776,30 @@ export const TravelFormModal: React.FC<{
                     <div className="kpi-grid-3">
                       <div className="t-field">
                         <label className="t-label">Cabezas</label>
-                        <input
-                          type="number"
-                          inputMode="numeric"
-                          className="t-input tabular-nums"
-                          value={p.quantity || ''}
-                          onChange={(e) =>
-                            updateProduct(prod.id, p.id, { quantity: Number(e.target.value) || 0 })
+                        <NumericInput
+                          allowDecimals={false}
+                          value={p.quantity}
+                          onChangeValue={(val) =>
+                            updateProduct(prod.id, p.id, { quantity: val })
                           }
                         />
                       </div>
                       <div className="t-field">
                         <label className="t-label">Kg Brutos</label>
-                        <input
-                          type="number"
-                          step="any"
-                          inputMode="decimal"
-                          className="t-input tabular-nums"
-                          value={p.kg || ''}
-                          onChange={(e) =>
-                            updateProduct(prod.id, p.id, { kg: Number(e.target.value) || 0 })
+                        <NumericInput
+                          value={p.kg}
+                          onChangeValue={(val) =>
+                            updateProduct(prod.id, p.id, { kg: val })
                           }
                         />
                       </div>
                       <div className="t-field">
                         <label className="t-label">Desbaste %</label>
-                        <input
-                          type="number"
-                          step="any"
-                          inputMode="decimal"
-                          className="t-input tabular-nums"
+                        <NumericInput
+                          showZero
                           value={p.roughing}
-                          onChange={(e) =>
-                            updateProduct(prod.id, p.id, { roughing: Number(e.target.value) || 0 })
+                          onChangeValue={(val) =>
+                            updateProduct(prod.id, p.id, { roughing: val })
                           }
                         />
                       </div>
@@ -858,28 +808,20 @@ export const TravelFormModal: React.FC<{
                     <div className="kpi-grid-3">
                       <div className="t-field">
                         <label className="t-label">Precio $/kg</label>
-                        <input
-                          type="number"
-                          step="any"
-                          inputMode="decimal"
-                          className="t-input tabular-nums"
-                          value={p.price || ''}
-                          onChange={(e) =>
-                            updateProduct(prod.id, p.id, { price: Number(e.target.value) || 0 })
+                        <NumericInput
+                          value={p.price}
+                          onChangeValue={(val) =>
+                            updateProduct(prod.id, p.id, { price: val })
                           }
                         />
                       </div>
                       <div className="t-field">
                         <label className="t-label">Kg Faena</label>
-                        <input
-                          type="number"
-                          step="any"
-                          inputMode="decimal"
-                          className="t-input tabular-nums"
-                          value={p.kgFaena || ''}
-                          onChange={(e) =>
+                        <NumericInput
+                          value={p.kgFaena}
+                          onChangeValue={(val) =>
                             updateProduct(prod.id, p.id, {
-                              kgFaena: Number(e.target.value) || 0,
+                              kgFaena: val,
                               isKgFaenaProrated: false,
                             })
                           }
@@ -901,18 +843,15 @@ export const TravelFormModal: React.FC<{
                             Manual
                           </span>
                         </label>
-                        <input
-                          type="number"
-                          step="any"
-                          inputMode="decimal"
-                          className="t-input tabular-nums"
+                        <NumericInput
                           disabled={!p.isIvaManual}
-                          value={p.isIvaManual ? p.taxes.bill.iva || '' : Math.round(p.taxes.bill.iva * 100) / 100}
-                          onChange={(e) =>
+                          showZero={!p.isIvaManual}
+                          value={p.isIvaManual ? p.taxes.bill.iva : Math.round(p.taxes.bill.iva * 100) / 100}
+                          onChangeValue={(val) =>
                             updateProduct(prod.id, p.id, {
                               taxes: {
                                 ...p.taxes,
-                                bill: { ...p.taxes.bill, iva: Number(e.target.value) || 0 },
+                                bill: { ...p.taxes.bill, iva: val },
                               },
                             })
                           }

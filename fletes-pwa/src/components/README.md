@@ -13,6 +13,7 @@ Shared reusable UI primitives (`TerminalUI.tsx`) implementing metric cards, stat
 - `[TerminalUI.tsx:OdometerScanModal]`: `React.FC<{ title: string; onSelectValue: (val: number) => void; onClose: () => void }>`.
 - `[TerminalUI.tsx:ConfirmDialog]`: Non-blocking confirmation modal (`open`, `title`, `message`, `confirmLabel`, `cancelLabel`, `destructive`, `onConfirm`, `onCancel`).
 - `[TerminalUI.tsx:PromptDialog]`: Non-blocking text input modal (`open`, `title`, `label`, `placeholder`, `initialValue`, `confirmLabel`, `onConfirm`, `onCancel`).
+- `[TerminalUI.tsx:NumericInput]`: Controlled numeric text input that formats thousands with `.` and decimals with `,` while preserving cursor position.
 - `[TerminalUI.tsx:ToastBanner]`: `React.FC<{ message: string | null }>`.
 
 ## Invariants

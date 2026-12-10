@@ -861,7 +861,10 @@ export const OdometerScanModal: React.FC<{
             className="t-input tabular-nums"
             placeholder="Ej: 154.200"
             value={manualText}
-            onChange={(e) => setManualText(e.target.value)}
+            onChange={(e) => {
+              const { formatted } = Formatters.formatGroupedInput(e.target.value, true, 2);
+              setManualText(formatted);
+            }}
           />
           <button
             type="button"
@@ -1027,6 +1030,104 @@ export const PromptDialog: React.FC<{
         />
       </form>
     </ModalSheet>
+  );
+};
+
+// =============================================================================
+// NumericInput (Auto-formats thousands with "." and decimals with ",")
+// =============================================================================
+
+export const NumericInput: React.FC<{
+  value: number;
+  onChangeValue: (val: number) => void;
+  allowDecimals?: boolean;
+  maxDecimals?: number;
+  showZero?: boolean;
+  disabled?: boolean;
+  required?: boolean;
+  placeholder?: string;
+  className?: string;
+  style?: React.CSSProperties;
+  id?: string;
+  'aria-label'?: string;
+}> = ({
+  value,
+  onChangeValue,
+  allowDecimals = true,
+  maxDecimals = 2,
+  showZero = false,
+  disabled = false,
+  required = false,
+  placeholder,
+  className = 't-input tabular-nums',
+  style,
+  id,
+  'aria-label': ariaLabel,
+}) => {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [focused, setFocused] = useState(false);
+  const [text, setText] = useState(() =>
+    Formatters.formatNumberForInput(value, allowDecimals, maxDecimals, showZero)
+  );
+
+  useEffect(() => {
+    if (!focused) {
+      setText(Formatters.formatNumberForInput(value, allowDecimals, maxDecimals, showZero));
+    }
+  }, [value, focused, allowDecimals, maxDecimals, showZero]);
+
+  const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const raw = e.target.value;
+    const selStart = e.target.selectionStart ?? raw.length;
+    const tokensBeforeCursor = raw
+      .slice(0, selStart)
+      .replace(allowDecimals ? /[^\d,]/g : /\D/g, '').length;
+
+    const { formatted, numericValue } = Formatters.formatGroupedInput(
+      raw,
+      allowDecimals,
+      maxDecimals
+    );
+    setText(formatted);
+    onChangeValue(numericValue);
+
+    requestAnimationFrame(() => {
+      const el = inputRef.current;
+      if (!el || document.activeElement !== el) return;
+      let count = 0;
+      let nextPos = formatted.length;
+      for (let i = 0; i < formatted.length; i += 1) {
+        if (formatted[i] !== '.') count += 1;
+        if (count >= tokensBeforeCursor) {
+          nextPos = i + 1;
+          break;
+        }
+      }
+      if (tokensBeforeCursor === 0) nextPos = 0;
+      el.setSelectionRange(nextPos, nextPos);
+    });
+  };
+
+  return (
+    <input
+      ref={inputRef}
+      id={id}
+      type="text"
+      inputMode={allowDecimals ? 'decimal' : 'numeric'}
+      className={className}
+      style={style}
+      placeholder={placeholder}
+      disabled={disabled}
+      required={required}
+      aria-label={ariaLabel}
+      value={text}
+      onFocus={() => setFocused(true)}
+      onBlur={() => {
+        setFocused(false);
+        setText(Formatters.formatNumberForInput(value, allowDecimals, maxDecimals, showZero));
+      }}
+      onChange={handleChange}
+    />
   );
 };
 

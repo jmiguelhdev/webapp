@@ -15,7 +15,7 @@ import { TruckEfficiencyCalculator } from '../domain/engine';
 import { StoreSnapshot, persistence } from '../services/persistence';
 import { WhatsAppShareHelper, exportTruckSheetPdf } from '../services/exporters';
 import { Formatters, TerminalHaptics } from '../utils/formatters';
-import { ConfirmDialog, ModalSheet } from '../components/TerminalUI';
+import { ConfirmDialog, ModalSheet, NumericInput } from '../components/TerminalUI';
 
 type FleetTab = 'TRUCKS' | 'DRIVERS' | 'TRAILERS';
 type TelemetryWindow = '30D' | 'YEAR' | 'ALL';
@@ -599,14 +599,10 @@ const TruckFormModal: React.FC<{
           </div>
           <div className="t-field">
             <label className="t-label">Rendimiento Promedio (km/l)</label>
-            <input
-              type="number"
-              step="0.05"
-              inputMode="decimal"
-              className="t-input tabular-nums"
-              placeholder="Ej: 2.85"
-              value={form.averageEfficiency || ''}
-              onChange={(e) => setForm({ ...form, averageEfficiency: Number(e.target.value) || 0 })}
+            <NumericInput
+              placeholder="Ej: 2,85"
+              value={form.averageEfficiency}
+              onChangeValue={(val) => setForm({ ...form, averageEfficiency: val })}
             />
           </div>
         </div>

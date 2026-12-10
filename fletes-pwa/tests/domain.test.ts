@@ -186,6 +186,22 @@ test('Formatters.parseDate rejects calendar rollovers and handles ISO timestamps
 
   assert.equal(Formatters.decimal(12.345, 99).length > 0, true);
   assert.equal(Formatters.decimal(Number.NaN, 2), '0,00');
+
+  assert.deepEqual(Formatters.formatGroupedInput('1232564', true, 2), {
+    formatted: '1.232.564',
+    numericValue: 1232564,
+  });
+  assert.deepEqual(Formatters.formatGroupedInput('1.232.564,5', true, 2), {
+    formatted: '1.232.564,5',
+    numericValue: 1232564.5,
+  });
+  assert.deepEqual(Formatters.formatGroupedInput('1232,', true, 2), {
+    formatted: '1.232,',
+    numericValue: 1232,
+  });
+  assert.equal(Formatters.formatNumberForInput(1232564.5), '1.232.564,5');
+  assert.equal(Formatters.formatNumberForInput(0), '');
+  assert.equal(Formatters.formatNumberForInput(0, true, 2, true), '0');
 });
 
 test('CBUHelper validates BCRA CBU/CVU check digits, AFIP CUIT modulo-11, and 14-digit CVU', () => {

@@ -16,7 +16,7 @@ import {
   exportFullWorkbookXlsx,
 } from '../services/exporters';
 import { Formatters, TerminalHaptics } from '../utils/formatters';
-import { MetricCard, SearchablePicker } from '../components/TerminalUI';
+import { MetricCard, NumericInput, SearchablePicker } from '../components/TerminalUI';
 
 type ReportsSubTab = 'DRIVER' | 'TRUCK' | 'SIMULATOR' | 'LOGISTICS';
 type FinancialPeriodFilter = 'MONTH' | 'QUARTER' | 'YEAR' | 'ALL';
@@ -624,22 +624,16 @@ export const ReportsView: React.FC<{
             <div className="kpi-grid-2">
               <div className="t-field">
                 <label className="t-label">Precio Vivo ($/kg)</label>
-                <input
-                  type="number"
-                  step="any"
-                  className="t-input tabular-nums"
-                  value={simPrecioVivo || ''}
-                  onChange={(e) => setSimPrecioVivo(Number(e.target.value) || 0)}
+                <NumericInput
+                  value={simPrecioVivo}
+                  onChangeValue={setSimPrecioVivo}
                 />
               </div>
               <div className="t-field">
                 <label className="t-label">Distancia Flete (km)</label>
-                <input
-                  type="number"
-                  step="any"
-                  className="t-input tabular-nums"
-                  value={simDistancia || ''}
-                  onChange={(e) => setSimDistancia(Number(e.target.value) || 0)}
+                <NumericInput
+                  value={simDistancia}
+                  onChangeValue={setSimDistancia}
                 />
               </div>
             </div>

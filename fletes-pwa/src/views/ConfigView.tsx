@@ -15,43 +15,43 @@ import { StoreSnapshot, persistence } from '../services/persistence';
 import { WhatsAppShareHelper } from '../services/exporters';
 import { CBUHelper } from '../utils/cbuHelper';
 import { Formatters, TerminalHaptics } from '../utils/formatters';
-import { ConfirmDialog, MetricCard, ModalSheet } from '../components/TerminalUI';
+import { ConfirmDialog, MetricCard, ModalSheet, NumericInput } from '../components/TerminalUI';
 
 type ConfigSection = 'MAIN' | 'PRODUCERS' | 'AGENTS' | 'FISCAL';
 
 type FiscalFormState = {
-  ivaRate: string;
-  gananciasRate: string;
-  gananciasMinThreshold: string;
-  defaultPorcentajeIIBB: string;
-  fuelPrice: string;
-  defaultFreightPricePerKm: string;
-  defaultDriverPricePerKmSimple: string;
-  defaultDriverPricePerKmDouble: string;
-  freightPriceSimple: string;
-  freightStartFeeSimple: string;
-  freightPriceDouble: string;
-  freightStartFeeDouble: string;
-  simulationFreightPriceSimple: string;
-  simulationFreightPriceDouble: string;
+  ivaRate: number;
+  gananciasRate: number;
+  gananciasMinThreshold: number;
+  defaultPorcentajeIIBB: number;
+  fuelPrice: number;
+  defaultFreightPricePerKm: number;
+  defaultDriverPricePerKmSimple: number;
+  defaultDriverPricePerKmDouble: number;
+  freightPriceSimple: number;
+  freightStartFeeSimple: number;
+  freightPriceDouble: number;
+  freightStartFeeDouble: number;
+  simulationFreightPriceSimple: number;
+  simulationFreightPriceDouble: number;
 };
 
 function configToFiscalForm(cfg: AppConfig): FiscalFormState {
   return {
-    ivaRate: cfg.ivaRate != null ? String(cfg.ivaRate) : '10.5',
-    gananciasRate: cfg.gananciasRate != null ? String(cfg.gananciasRate) : '1.5',
-    gananciasMinThreshold: cfg.gananciasMinThreshold != null ? String(cfg.gananciasMinThreshold) : '1000000',
-    defaultPorcentajeIIBB: cfg.defaultPorcentajeIIBB != null ? String(cfg.defaultPorcentajeIIBB) : '1.5',
-    fuelPrice: cfg.fuelPrice != null ? String(cfg.fuelPrice) : '1250',
-    defaultFreightPricePerKm: cfg.defaultFreightPricePerKm != null ? String(cfg.defaultFreightPricePerKm) : '3150',
-    defaultDriverPricePerKmSimple: cfg.defaultDriverPricePerKmSimple != null ? String(cfg.defaultDriverPricePerKmSimple) : '480',
-    defaultDriverPricePerKmDouble: cfg.defaultDriverPricePerKmDouble != null ? String(cfg.defaultDriverPricePerKmDouble) : '560',
-    freightPriceSimple: cfg.freightPriceSimple != null ? String(cfg.freightPriceSimple) : '2900',
-    freightStartFeeSimple: cfg.freightStartFeeSimple != null ? String(cfg.freightStartFeeSimple) : '450000',
-    freightPriceDouble: cfg.freightPriceDouble != null ? String(cfg.freightPriceDouble) : '3400',
-    freightStartFeeDouble: cfg.freightStartFeeDouble != null ? String(cfg.freightStartFeeDouble) : '550000',
-    simulationFreightPriceSimple: cfg.simulationFreightPriceSimple != null ? String(cfg.simulationFreightPriceSimple) : '2900',
-    simulationFreightPriceDouble: cfg.simulationFreightPriceDouble != null ? String(cfg.simulationFreightPriceDouble) : '3400',
+    ivaRate: cfg.ivaRate ?? 10.5,
+    gananciasRate: cfg.gananciasRate ?? 1.5,
+    gananciasMinThreshold: cfg.gananciasMinThreshold ?? 1000000,
+    defaultPorcentajeIIBB: cfg.defaultPorcentajeIIBB ?? 1.5,
+    fuelPrice: cfg.fuelPrice ?? 1250,
+    defaultFreightPricePerKm: cfg.defaultFreightPricePerKm ?? 3150,
+    defaultDriverPricePerKmSimple: cfg.defaultDriverPricePerKmSimple ?? 480,
+    defaultDriverPricePerKmDouble: cfg.defaultDriverPricePerKmDouble ?? 560,
+    freightPriceSimple: cfg.freightPriceSimple ?? 2900,
+    freightStartFeeSimple: cfg.freightStartFeeSimple ?? 450000,
+    freightPriceDouble: cfg.freightPriceDouble ?? 3400,
+    freightStartFeeDouble: cfg.freightStartFeeDouble ?? 550000,
+    simulationFreightPriceSimple: cfg.simulationFreightPriceSimple ?? 2900,
+    simulationFreightPriceDouble: cfg.simulationFreightPriceDouble ?? 3400,
   };
 }
 
@@ -354,20 +354,7 @@ export const ConfigView: React.FC<{
       e.preventDefault();
       const updatedConfig: AppConfig = {
         ...store.config,
-        ivaRate: parseFloat(fiscalForm.ivaRate) || 0,
-        gananciasRate: parseFloat(fiscalForm.gananciasRate) || 0,
-        gananciasMinThreshold: parseFloat(fiscalForm.gananciasMinThreshold) || 0,
-        defaultPorcentajeIIBB: parseFloat(fiscalForm.defaultPorcentajeIIBB) || 0,
-        fuelPrice: parseFloat(fiscalForm.fuelPrice) || 0,
-        defaultFreightPricePerKm: parseFloat(fiscalForm.defaultFreightPricePerKm) || 0,
-        defaultDriverPricePerKmSimple: parseFloat(fiscalForm.defaultDriverPricePerKmSimple) || 0,
-        defaultDriverPricePerKmDouble: parseFloat(fiscalForm.defaultDriverPricePerKmDouble) || 0,
-        freightPriceSimple: parseFloat(fiscalForm.freightPriceSimple) || 0,
-        freightStartFeeSimple: parseFloat(fiscalForm.freightStartFeeSimple) || 0,
-        freightPriceDouble: parseFloat(fiscalForm.freightPriceDouble) || 0,
-        freightStartFeeDouble: parseFloat(fiscalForm.freightStartFeeDouble) || 0,
-        simulationFreightPriceSimple: parseFloat(fiscalForm.simulationFreightPriceSimple) || 0,
-        simulationFreightPriceDouble: parseFloat(fiscalForm.simulationFreightPriceDouble) || 0,
+        ...fiscalForm,
       };
       await persistence.saveConfig(updatedConfig);
       TerminalHaptics.success();
@@ -396,54 +383,34 @@ export const ConfigView: React.FC<{
           <div className="kpi-grid-2">
             <div className="t-field">
               <label className="t-label">IVA Hacienda (%)</label>
-              <input
-                type="text"
-                inputMode="decimal"
-                className="t-input tabular-nums"
+              <NumericInput
+                showZero
                 value={fiscalForm.ivaRate}
-                onChange={(e) => setFiscalForm({ ...fiscalForm, ivaRate: e.target.value })}
+                onChangeValue={(v) => setFiscalForm({ ...fiscalForm, ivaRate: v })}
               />
             </div>
             <div className="t-field">
               <label className="t-label">Retención Ganancias (%)</label>
-              <input
-                type="text"
-                inputMode="decimal"
-                className="t-input tabular-nums"
+              <NumericInput
+                showZero
                 value={fiscalForm.gananciasRate}
-                onChange={(e) =>
-                  setFiscalForm({ ...fiscalForm, gananciasRate: e.target.value })
-                }
+                onChangeValue={(v) => setFiscalForm({ ...fiscalForm, gananciasRate: v })}
               />
             </div>
             <div className="t-field">
               <label className="t-label">Mínimo No Imponible Ganancias ($)</label>
-              <input
-                type="text"
-                inputMode="decimal"
-                className="t-input tabular-nums"
+              <NumericInput
+                showZero
                 value={fiscalForm.gananciasMinThreshold}
-                onChange={(e) =>
-                  setFiscalForm({
-                    ...fiscalForm,
-                    gananciasMinThreshold: e.target.value,
-                  })
-                }
+                onChangeValue={(v) => setFiscalForm({ ...fiscalForm, gananciasMinThreshold: v })}
               />
             </div>
             <div className="t-field">
               <label className="t-label">Alícuota IIBB Predeterminada (%)</label>
-              <input
-                type="text"
-                inputMode="decimal"
-                className="t-input tabular-nums"
+              <NumericInput
+                showZero
                 value={fiscalForm.defaultPorcentajeIIBB}
-                onChange={(e) =>
-                  setFiscalForm({
-                    ...fiscalForm,
-                    defaultPorcentajeIIBB: e.target.value,
-                  })
-                }
+                onChangeValue={(v) => setFiscalForm({ ...fiscalForm, defaultPorcentajeIIBB: v })}
               />
             </div>
           </div>
@@ -456,147 +423,82 @@ export const ConfigView: React.FC<{
           <div className="kpi-grid-2">
             <div className="t-field">
               <label className="t-label">Precio Gasoil ($/litro)</label>
-              <input
-                type="text"
-                inputMode="decimal"
-                className="t-input tabular-nums"
+              <NumericInput
+                showZero
                 value={fiscalForm.fuelPrice}
-                onChange={(e) => setFiscalForm({ ...fiscalForm, fuelPrice: e.target.value })}
+                onChangeValue={(v) => setFiscalForm({ ...fiscalForm, fuelPrice: v })}
               />
             </div>
             <div className="t-field">
               <label className="t-label">Flete Base ($/km)</label>
-              <input
-                type="text"
-                inputMode="decimal"
-                className="t-input tabular-nums"
+              <NumericInput
+                showZero
                 value={fiscalForm.defaultFreightPricePerKm}
-                onChange={(e) =>
-                  setFiscalForm({
-                    ...fiscalForm,
-                    defaultFreightPricePerKm: e.target.value,
-                  })
-                }
+                onChangeValue={(v) => setFiscalForm({ ...fiscalForm, defaultFreightPricePerKm: v })}
               />
             </div>
             <div className="t-field">
               <label className="t-label">Chofer Jaula Simple ($/km)</label>
-              <input
-                type="text"
-                inputMode="decimal"
-                className="t-input tabular-nums"
+              <NumericInput
+                showZero
                 value={fiscalForm.defaultDriverPricePerKmSimple}
-                onChange={(e) =>
-                  setFiscalForm({
-                    ...fiscalForm,
-                    defaultDriverPricePerKmSimple: e.target.value,
-                  })
-                }
+                onChangeValue={(v) => setFiscalForm({ ...fiscalForm, defaultDriverPricePerKmSimple: v })}
               />
             </div>
             <div className="t-field">
               <label className="t-label">Chofer Jaula Doble ($/km)</label>
-              <input
-                type="text"
-                inputMode="decimal"
-                className="t-input tabular-nums"
+              <NumericInput
+                showZero
                 value={fiscalForm.defaultDriverPricePerKmDouble}
-                onChange={(e) =>
-                  setFiscalForm({
-                    ...fiscalForm,
-                    defaultDriverPricePerKmDouble: e.target.value,
-                  })
-                }
+                onChangeValue={(v) => setFiscalForm({ ...fiscalForm, defaultDriverPricePerKmDouble: v })}
               />
             </div>
             <div className="t-field">
               <label className="t-label">Solo Flete Simple ($/km)</label>
-              <input
-                type="text"
-                inputMode="decimal"
-                className="t-input tabular-nums"
+              <NumericInput
+                showZero
                 value={fiscalForm.freightPriceSimple}
-                onChange={(e) =>
-                  setFiscalForm({
-                    ...fiscalForm,
-                    freightPriceSimple: e.target.value,
-                  })
-                }
+                onChangeValue={(v) => setFiscalForm({ ...fiscalForm, freightPriceSimple: v })}
               />
             </div>
             <div className="t-field">
               <label className="t-label">Arranque Simple (&lt;300km)</label>
-              <input
-                type="text"
-                inputMode="decimal"
-                className="t-input tabular-nums"
+              <NumericInput
+                showZero
                 value={fiscalForm.freightStartFeeSimple}
-                onChange={(e) =>
-                  setFiscalForm({
-                    ...fiscalForm,
-                    freightStartFeeSimple: e.target.value,
-                  })
-                }
+                onChangeValue={(v) => setFiscalForm({ ...fiscalForm, freightStartFeeSimple: v })}
               />
             </div>
             <div className="t-field">
               <label className="t-label">Solo Flete Doble ($/km)</label>
-              <input
-                type="text"
-                inputMode="decimal"
-                className="t-input tabular-nums"
+              <NumericInput
+                showZero
                 value={fiscalForm.freightPriceDouble}
-                onChange={(e) =>
-                  setFiscalForm({
-                    ...fiscalForm,
-                    freightPriceDouble: e.target.value,
-                  })
-                }
+                onChangeValue={(v) => setFiscalForm({ ...fiscalForm, freightPriceDouble: v })}
               />
             </div>
             <div className="t-field">
               <label className="t-label">Arranque Doble (&lt;300km)</label>
-              <input
-                type="text"
-                inputMode="decimal"
-                className="t-input tabular-nums"
+              <NumericInput
+                showZero
                 value={fiscalForm.freightStartFeeDouble}
-                onChange={(e) =>
-                  setFiscalForm({
-                    ...fiscalForm,
-                    freightStartFeeDouble: e.target.value,
-                  })
-                }
+                onChangeValue={(v) => setFiscalForm({ ...fiscalForm, freightStartFeeDouble: v })}
               />
             </div>
             <div className="t-field">
               <label className="t-label">Simulador Flete Simple ($/km)</label>
-              <input
-                type="text"
-                inputMode="decimal"
-                className="t-input tabular-nums"
+              <NumericInput
+                showZero
                 value={fiscalForm.simulationFreightPriceSimple}
-                onChange={(e) =>
-                  setFiscalForm({
-                    ...fiscalForm,
-                    simulationFreightPriceSimple: e.target.value,
-                  })
-                }
+                onChangeValue={(v) => setFiscalForm({ ...fiscalForm, simulationFreightPriceSimple: v })}
               />
             </div>
             <div className="t-field">
               <label className="t-label">Simulador Flete Doble ($/km)</label>
-              <input
-                type="text"
-                inputMode="decimal"
-                className="t-input tabular-nums"
+              <NumericInput
+                showZero
                 value={fiscalForm.simulationFreightPriceDouble}
-                onChange={(e) =>
-                  setFiscalForm({
-                    ...fiscalForm,
-                    simulationFreightPriceDouble: e.target.value,
-                  })
-                }
+                onChangeValue={(v) => setFiscalForm({ ...fiscalForm, simulationFreightPriceDouble: v })}
               />
             </div>
           </div>
@@ -1042,13 +944,11 @@ const AgentFormModal: React.FC<{
         <div className="kpi-grid-2">
           <div className="t-field">
             <label className="t-label">Porcentaje Comisión (%)</label>
-            <input
-              type="text"
-              inputMode="decimal"
-              className="t-input tabular-nums"
-              placeholder="Ej: 1.5"
-              value={percentStr}
-              onChange={(e) => setPercentStr(e.target.value)}
+            <NumericInput
+              showZero
+              placeholder="Ej: 1,5"
+              value={parseFloat(percentStr) || 0}
+              onChangeValue={(v) => setPercentStr(String(v))}
             />
           </div>
           <div className="t-field">
@@ -1159,13 +1059,10 @@ const AgentCurrentAccountModal: React.FC<{
           Registrar Nuevo Pago / Abono
         </span>
         <div className="kpi-grid-2">
-          <input
-            type="number"
-            step="any"
-            className="t-input tabular-nums"
+          <NumericInput
             placeholder="Importe $"
-            value={amount}
-            onChange={(e) => setAmount(e.target.value)}
+            value={Number(amount) || 0}
+            onChangeValue={(v) => setAmount(v > 0 ? String(v) : '')}
             required
           />
           <input
