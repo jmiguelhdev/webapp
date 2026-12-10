@@ -2,7 +2,7 @@
 import { collection, getDocs, getDoc, doc, updateDoc, setDoc, addDoc, query, where, limit, deleteDoc } from 'firebase/firestore';
 import { localDb } from '../../frameworks/db/localDb.js';
 import { SyncService } from '../../frameworks/services/SyncService.js';
-import { _getCached, _setCached, _invalidateCached, _invalidateCachedByPrefix, TTL_2MIN, TTL_5MIN } from './common.js';
+import { _getCached, _setCached, _invalidateCached, _invalidateCachedByPrefix, TTL_2MIN, TTL_5MIN, TTL_10MIN, tagFirestoreError } from './common.js';
 
 let clientsCache = null;
 
@@ -100,16 +100,29 @@ export async function saveCategoryPrices(db, pricesRecord) {
 }
 
 /**
- * TRANSACTIONS API (Debt and Payments)
+ * TRANSACTIONS API (Debt and Payments) — Local-First incremental en IndexedDB (`localDb.transactions`)
+ * Elimina los full-scans repetidos sobre `transactions` y conserva el dato actualizado con write-through.
  */
+async function ensureTransactionsSynced() {
+  try {
+    await SyncService.syncTransactions({ force: false, notify: false });
+  } catch (err) {
+    const localCount = await localDb.transactions.count().catch(() => 0);
+    if (localCount > 0) {
+      console.warn('[ClientApi] Firestore bloqueado al sincronizar transactions; usando caché local IndexedDB:', err?.code || err?.message);
+      return;
+    }
+    throw tagFirestoreError(err, 'transactions');
+  }
+}
+
 export async function fetchTransactions(db, clientId) {
   const cacheKey = `transactions:client:${clientId}`;
   const cached = _getCached(cacheKey);
   if (cached) return cached;
-  const collRef = collection(db, 'transactions');
-  const q = query(collRef, where("clientId", "==", clientId));
-  const snapshot = await getDocs(q);
-  const result = snapshot.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() }));
+
+  await ensureTransactionsSynced();
+  const result = await localDb.transactions.where('clientId').equals(clientId).toArray();
   _setCached(cacheKey, result, TTL_2MIN);
   return result;
 }
@@ -118,47 +131,71 @@ export async function fetchAllTransactions(db) {
   const cacheKey = 'transactions:all';
   const cached = _getCached(cacheKey);
   if (cached) return cached;
-  const collRef = collection(db, 'transactions');
-  const snapshot = await getDocs(collRef);
-  const result = snapshot.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() }));
+
+  await ensureTransactionsSynced();
+  const result = await localDb.transactions.toArray();
   _setCached(cacheKey, result, TTL_5MIN);
   return result;
 }
 
 export async function addTransaction(db, transactionRecord) {
-  const collRef = collection(db, 'transactions');
-  await addDoc(collRef, { ...transactionRecord, createdAt: Date.now() });
-  invalidateTransactionsCache(transactionRecord?.clientId);
+  const now = Date.now();
+  const payload = { ...transactionRecord, createdAt: now, updatedAt: now };
+  try {
+    const collRef = collection(db, 'transactions');
+    const docRef = await addDoc(collRef, payload);
+    try {
+      await localDb.transactions.put({ id: docRef.id, ...payload });
+    } catch (dbErr) {
+      console.warn('[ClientApi] Error en write-through de transaction local:', dbErr);
+    }
+    invalidateTransactionsCache(transactionRecord?.clientId);
+  } catch (err) {
+    throw tagFirestoreError(err, 'transactions');
+  }
 }
 
 export async function syncTransactionByCheck(db, collectionName, checkId, side, transactionData) {
-  const collRef = collection(db, collectionName);
-  const q = query(collRef, where("checkId", "==", checkId), where("checkSide", "==", side));
-  const snapshot = await getDocs(q);
-  
-  if (!transactionData) {
-    for (const docSnap of snapshot.docs) {
-      await deleteDoc(doc(db, collectionName, docSnap.id));
+  const localTable = collectionName === 'operator_transactions' ? localDb.operator_transactions : localDb.transactions;
+  const now = Date.now();
+  try {
+    const collRef = collection(db, collectionName);
+    const q = query(collRef, where("checkId", "==", checkId), where("checkSide", "==", side));
+    const snapshot = await getDocs(q);
+    
+    if (!transactionData) {
+      for (const docSnap of snapshot.docs) {
+        await deleteDoc(doc(db, collectionName, docSnap.id));
+        try { await localTable.delete(docSnap.id); } catch {}
+      }
+      invalidateTransactionsCache();
+      _invalidateCached('operator_transactions:all');
+      return;
     }
-    invalidateTransactionsCache();
-    return;
+    
+    if (!snapshot.empty) {
+      const existingId = snapshot.docs[0].id;
+      const docRef = doc(db, collectionName, existingId);
+      const updated = { ...transactionData, checkId, checkSide: side, updatedAt: now };
+      await updateDoc(docRef, updated);
+      try {
+        const prev = await localTable.get(existingId);
+        await localTable.put({ ...(prev || {}), ...updated, id: existingId, createdAt: prev?.createdAt || now });
+      } catch {}
+    } else {
+      const created = { ...transactionData, checkId, checkSide: side, createdAt: now, updatedAt: now };
+      const added = await addDoc(collRef, created);
+      try { await localTable.put({ id: added.id, ...created }); } catch {}
+    }
+    invalidateTransactionsCache(transactionData?.clientId);
+    _invalidateCached('operator_transactions:all');
+  } catch (err) {
+    throw tagFirestoreError(err, collectionName);
   }
-  
-  if (!snapshot.empty) {
-    const docRef = doc(db, collectionName, snapshot.docs[0].id);
-    await updateDoc(docRef, { ...transactionData, updatedAt: Date.now() });
-  } else {
-    await addDoc(collRef, { ...transactionData, checkId, checkSide: side, createdAt: Date.now() });
-  }
-  invalidateTransactionsCache(transactionData?.clientId);
 }
 
 export async function fetchTransactionsInRange(db, clientId, startDate, endDate) {
-  const collRef = collection(db, 'transactions');
-  let q = query(collRef, where("clientId", "==", clientId));
-  
-  const snapshot = await getDocs(q);
-  let txs = snapshot.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() }));
+  let txs = await fetchTransactions(db, clientId);
 
   if (startDate || endDate) {
     const start = startDate ? new Date(startDate + 'T00:00:00').getTime() : 0;
@@ -198,9 +235,12 @@ export async function fetchPriceAnalyses(db, clientId) {
     .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
 }
 
-/** Fetch a sale document by ID with fallback candidate ID formats and collections */
+/** Fetch a sale document by ID with fallback candidate ID formats and collections (cached 10 min) */
 export async function fetchSaleById(db, saleId) {
   if (!saleId) return null;
+  const cacheKey = `sale_by_id:${saleId}`;
+  const cached = _getCached(cacheKey);
+  if (cached !== null) return cached;
 
   // Generar candidatos de ID (con y sin prefijos)
   const rawId = String(saleId).trim().replace(/^(SALE_|RETAIL_|NC_|CREDIT_)/i, '');
@@ -221,7 +261,9 @@ export async function fetchSaleById(db, saleId) {
         const docRef = doc(db, collName, cand);
         const docSnap = await getDoc(docRef);
         if (docSnap.exists()) {
-          return { id: docSnap.id, ...docSnap.data() };
+          const found = { id: docSnap.id, ...docSnap.data() };
+          _setCached(cacheKey, found, TTL_10MIN);
+          return found;
         }
       } catch (e) {
         // Continuar con el siguiente candidato
@@ -237,7 +279,9 @@ export async function fetchSaleById(db, saleId) {
         const snap = await getDocs(q);
         if (!snap.empty) {
           const docSnap = snap.docs[0];
-          return { id: docSnap.id, ...docSnap.data() };
+          const found = { id: docSnap.id, ...docSnap.data() };
+          _setCached(cacheKey, found, TTL_10MIN);
+          return found;
         }
       } catch (e) {
         // Continuar

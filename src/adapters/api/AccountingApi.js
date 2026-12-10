@@ -83,6 +83,7 @@ export async function removeLinkedTransaction(db, accountingEntryId) {
   const snapshot = await getDocs(q);
   for (const docSnap of snapshot.docs) {
     await deleteDoc(doc(db, 'transactions', docSnap.id));
+    try { await localDb.transactions.delete(docSnap.id); } catch {}
   }
 }
 
@@ -90,20 +91,21 @@ export async function syncAccountingToTransaction(db, accountingEntryId, transac
   const transColl = collection(db, 'transactions');
   const q = query(transColl, where("accountingEntryId", "==", accountingEntryId));
   const snapshot = await getDocs(q);
+  const now = Date.now();
   
   if (!snapshot.empty) {
     // Update existing
     const transDocId = snapshot.docs[0].id;
-    await updateDoc(doc(db, 'transactions', transDocId), { 
-      ...transactionData, 
-      updatedAt: Date.now() 
-    });
+    const updated = { ...transactionData, accountingEntryId, updatedAt: now };
+    await updateDoc(doc(db, 'transactions', transDocId), updated);
+    try {
+      const prev = await localDb.transactions.get(transDocId);
+      await localDb.transactions.put({ ...(prev || {}), ...updated, id: transDocId, createdAt: prev?.createdAt || now });
+    } catch {}
   } else {
     // Create new
-    await addDoc(transColl, { 
-      ...transactionData, 
-      accountingEntryId, 
-      createdAt: Date.now() 
-    });
+    const created = { ...transactionData, accountingEntryId, createdAt: now, updatedAt: now };
+    const added = await addDoc(transColl, created);
+    try { await localDb.transactions.put({ id: added.id, ...created }); } catch {}
   }
 }

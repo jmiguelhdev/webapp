@@ -4,7 +4,15 @@
  * @module adapters/api/DailyCashClosingApi
  */
 import { collection, getDocs, query, where, orderBy, limit } from 'firebase/firestore';
-import { _getCached, _setCached, TTL_5MIN, TTL_10MIN } from './common.js';
+import {
+  _getCached,
+  _setCached,
+  TTL_5MIN,
+  TTL_10MIN,
+  TTL_24H,
+  getOrFetchPersistentConfig,
+  tagFirestoreError
+} from './common.js';
 
 /**
  * Obtiene los documentos raíz de cierres de caja en un rango de fechas.
@@ -32,10 +40,10 @@ export async function fetchClosingsByDateRange(db, startMs, endMs, butcheryName 
         where('closedAt', '>=', startMs),
         where('closedAt', '<=', endMs),
         orderBy('closedAt', 'desc'),
-        limit(1000)
+        limit(300)
       );
     } else {
-      q = query(closingsRef, orderBy('closedAt', 'desc'), limit(1000));
+      q = query(closingsRef, orderBy('closedAt', 'desc'), limit(300));
     }
 
     const snapshot = await getDocs(q);
@@ -58,9 +66,14 @@ export async function fetchClosingsByDateRange(db, startMs, endMs, butcheryName 
       }
     });
   } catch (err) {
-    console.warn('[DailyCashClosingApi] Fallback query para daily_cash_closings:', err.message);
-    // Fallback sin índices compuestos por si aún se están construyendo en Firebase
-    const fallbackSnap = await getDocs(query(closingsRef, limit(1000)));
+    // Solo ejecutar fallback si falta índice compuesto (failed-precondition);
+    // nunca duplicar lecturas ante errores de cuota Spark o permisos.
+    const isMissingIndex = err?.code === 'failed-precondition' || /requires\s+an\s+index/i.test(err?.message || '');
+    if (!isMissingIndex) {
+      throw tagFirestoreError(err, 'daily_cash_closings');
+    }
+    console.warn('[DailyCashClosingApi] Fallback query para daily_cash_closings (índice pendiente):', err.message);
+    const fallbackSnap = await getDocs(query(closingsRef, limit(300)));
     fallbackSnap.docs.forEach(docSnap => {
       const data = docSnap.data();
       const closedAt = Number(data.closedAt || data.openedAt || 0);
@@ -101,18 +114,25 @@ export async function fetchClosingSubcollection(db, closingId, subcollectionName
   if (!closingId || !subcollectionName) return [];
 
   const cacheKey = `closing_sub_${closingId}_${subcollectionName}`;
-  const cached = _getCached(cacheKey);
-  if (cached) return cached;
-
   try {
-    const subRef = collection(db, `daily_cash_closings/${closingId}/${subcollectionName}`);
-    const snapshot = await getDocs(subRef);
-    const items = snapshot.docs.map(docSnap => ({
-      id: docSnap.id,
-      ...docSnap.data()
-    }));
-    _setCached(cacheKey, items, TTL_10MIN);
-    return items;
+    // Los cierres cerrados son snapshots históricos inmutables: cachear 24h en IndexedDB
+    return await getOrFetchPersistentConfig(
+      cacheKey,
+      async () => {
+        const subRef = collection(db, `daily_cash_closings/${closingId}/${subcollectionName}`);
+        const snapshot = await getDocs(subRef);
+        return snapshot.docs.map(docSnap => ({
+          id: docSnap.id,
+          ...docSnap.data()
+        }));
+      },
+      {
+        memoryTtlMs: TTL_10MIN,
+        persistentTtlMs: TTL_24H,
+        collectionName: `daily_cash_closings/${subcollectionName}`,
+        isValid: Array.isArray
+      }
+    );
   } catch (err) {
     console.error(`[DailyCashClosingApi] Error descargando ${subcollectionName} de ${closingId}:`, err);
     return [];
@@ -169,6 +189,10 @@ export async function fetchSubcollectionForMultipleSessions(db, sessions, subcol
  * @returns {Promise<Array<Object>>} Comprobantes fiscales del período.
  */
 export async function fetchFiscalVouchersByDateOnDemand(db, startMs, endMs, butcheryName = 'ALL') {
+  const cacheKey = `fiscal_vouchers_${startMs || 0}_${endMs || 0}_${butcheryName || 'ALL'}`;
+  const cached = _getCached(cacheKey);
+  if (cached) return cached;
+
   try {
     const invoicesRef = collection(db, 'fiscal_invoices');
     let q;
@@ -177,10 +201,11 @@ export async function fetchFiscalVouchersByDateOnDemand(db, startMs, endMs, butc
         invoicesRef,
         where('updatedAt', '>=', startMs),
         where('updatedAt', '<=', endMs),
-        orderBy('updatedAt', 'desc')
+        orderBy('updatedAt', 'desc'),
+        limit(200)
       );
     } catch (_) {
-      q = query(invoicesRef, limit(300));
+      q = query(invoicesRef, limit(200));
     }
 
     const snapshot = await getDocs(q);
@@ -204,6 +229,7 @@ export async function fetchFiscalVouchersByDateOnDemand(db, startMs, endMs, butc
       });
     });
 
+    _setCached(cacheKey, list, TTL_5MIN);
     return list;
   } catch (err) {
     console.error('[DailyCashClosingApi] Error consultando comprobantes por punto de venta a petición:', err);

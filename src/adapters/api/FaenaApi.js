@@ -422,6 +422,7 @@ export async function revertDispatchedCarcasses(db, uid, carcasses, reason, oper
 
   const transColl = collection(db, 'transactions');
   const localUpdates = [];
+  const refundTxsForCache = [];
   const chunks = chunkArray(targets, FAENA_BATCH_WRITE_LIMIT);
   let refundsCreated = 0;
 
@@ -471,7 +472,7 @@ export async function revertDispatchedCarcasses(db, uid, carcasses, reason, oper
             .map(i => `T${i.tropa}-G${i.garron}`)
             .join(', ');
           const txRef = doc(transColl);
-          batch.set(txRef, {
+          const refundPayload = {
             clientId: refund.clientId,
             type: 'PAYMENT',
             amount: refund.totalRefund,
@@ -479,7 +480,9 @@ export async function revertDispatchedCarcasses(db, uid, carcasses, reason, oper
             date: now,
             createdAt: now,
             updatedAt: now
-          });
+          };
+          batch.set(txRef, refundPayload);
+          refundTxsForCache.push({ id: txRef.id, ...refundPayload });
           refundsCreated++;
         }
       }
@@ -490,6 +493,14 @@ export async function revertDispatchedCarcasses(db, uid, carcasses, reason, oper
 
   if (localUpdates.length > 0) {
     await localDb.faenas_detalle.bulkPut(localUpdates);
+  }
+
+  if (refundTxsForCache.length > 0) {
+    try {
+      await localDb.transactions.bulkPut(refundTxsForCache);
+    } catch (txDbErr) {
+      console.warn('[FaenaApi] Error en write-through de reembolsos locales:', txDbErr);
+    }
   }
 
   invalidateRecentDispatchedCache();
@@ -701,15 +712,20 @@ export async function executeUnifiedDispatch(db, uid, {
   }
 
   // 3. Add customer transaction
+  const createdTxsForCache = [];
   if (customerTransaction) {
     const custTxRef = doc(collection(db, 'transactions'));
-    primaryBatch.set(custTxRef, { ...customerTransaction, createdAt: now, updatedAt: now });
+    const custTxPayload = { ...customerTransaction, createdAt: now, updatedAt: now };
+    primaryBatch.set(custTxRef, custTxPayload);
+    createdTxsForCache.push({ id: custTxRef.id, ...custTxPayload });
   }
 
   // 4. Add provider transaction
   if (providerTransaction) {
     const provTxRef = doc(collection(db, 'transactions'));
-    primaryBatch.set(provTxRef, { ...providerTransaction, createdAt: now, updatedAt: now });
+    const provTxPayload = { ...providerTransaction, createdAt: now, updatedAt: now };
+    primaryBatch.set(provTxRef, provTxPayload);
+    createdTxsForCache.push({ id: provTxRef.id, ...provTxPayload });
   }
 
   // 5. Save raw material batches
@@ -786,6 +802,14 @@ export async function executeUnifiedDispatch(db, uid, {
     }
     if (toPut.length > 0) {
       await localDb.faenas_detalle.bulkPut(toPut);
+    }
+  }
+
+  if (createdTxsForCache.length > 0) {
+    try {
+      await localDb.transactions.bulkPut(createdTxsForCache);
+    } catch (txDbErr) {
+      console.warn('[FaenaApi] Error en write-through de transactions locales:', txDbErr);
     }
   }
 

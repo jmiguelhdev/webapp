@@ -84,10 +84,10 @@ export const App: React.FC = () => {
               cursor: 'pointer',
               padding: '4px 10px',
             }}
-            title="Tocar para forzar sincronización con Firestore"
+            title="Tocar para sincronizar cambios recientes con Firestore (delta)"
             onClick={() => {
               TerminalHaptics.click();
-              void persistence.syncAll({ forceFullSync: true, bypassCooldown: true }).then((res) => {
+              void persistence.syncAll({ forceFullSync: false, bypassCooldown: true }).then((res) => {
                 if (res.ok) {
                   TerminalHaptics.success();
                   showToast(

@@ -19,6 +19,7 @@ import {
   getFirestore,
   query,
   setDoc,
+  where,
 } from 'firebase/firestore';
 import {
   Agent,
@@ -589,15 +590,38 @@ export interface StoreSnapshot {
 
 const LAST_MASTER_TS_KEY = 'iosfletes_last_master_ts';
 const LAST_TRAVELS_TS_KEY = 'iosfletes_last_travels_ts';
+const LAST_PROVEEDORES_TS_KEY = 'iosfletes_last_proveedores_ts';
+const LAST_SYNC_SUCCESS_KEY = 'iosfletes_last_sync_success_at';
 const SHARED_COMPANY_MODE_KEY = 'iosfletes_shared_company_mode';
+const PROVEEDORES_TTL_MS = 6 * 60 * 60 * 1000; // 6 horas
+
+function formatFletesSyncError(err: unknown): string {
+  const code =
+    err && typeof err === 'object' && 'code' in err
+      ? String((err as { code?: unknown }).code || '').toLowerCase()
+      : '';
+  const msg = err instanceof Error ? err.message : String(err || '');
+  const combined = `${code} ${msg}`.toLowerCase();
+
+  if (code === 'resource-exhausted' || /quota\s+exceeded|resource[-_ ]exhausted/i.test(combined)) {
+    return 'Límite diario de lecturas de Firebase (Plan Spark: 50.000/día) excedido. Se restablece ~04:00–05:00 hs AR; trabajando con caché local. [resource-exhausted]';
+  }
+  if (code === 'permission-denied' || /missing\s+or\s+insufficient\s+permissions|permission[-_ ]denied/i.test(combined)) {
+    return 'Acceso bloqueado por Firestore (posible cuota diaria del Plan Spark excedida o permisos insuficientes). Revisá Firebase Console → Firestore → Uso; trabajando con datos locales. [permission-denied]';
+  }
+  if (code === 'unavailable' || /offline|failed\s+to\s+fetch|network/i.test(combined)) {
+    return 'Sin conexión con Firebase Firestore. Trabajando en modo offline con caché local.';
+  }
+  return msg || 'Error desconocido al sincronizar con Firestore.';
+}
 
 type Listener = () => void;
 
 class PersistenceStore {
   private listeners = new Set<Listener>();
   private isSyncInProgress = false;
-  private lastSyncSuccessAt = 0;
-  private readonly cooldownMs = 15_000;
+  private lastSyncSuccessAt = Number(localStorage.getItem(LAST_SYNC_SUCCESS_KEY) || 0) || 0;
+  private readonly cooldownMs = 5 * 60_000; // 5 minutos entre syncs automáticos
 
   private state: StoreSnapshot = {
     travels: [],
@@ -658,7 +682,9 @@ class PersistenceStore {
 
     onAuthStateChanged(auth, (user) => {
       this.emit({ user, authLoading: false });
-      void this.syncAll({ bypassCooldown: true });
+      if (user) {
+        void this.syncAll({ bypassCooldown: false });
+      }
     });
   }
 
@@ -1171,13 +1197,41 @@ class PersistenceStore {
         }
       }
 
-      // 2. Consultar master_data (lectura pública permitida), y travels + proveedores si hay sesión
-      const masterPromise = getDocs(query(collection(db, 'master_data')));
-      const travelsPromise = user
-        ? getDocs(query(collection(db, 'travels')))
-        : Promise.resolve(null);
-      const proveedoresPromise = user
-        ? getDocs(query(collection(db, 'proveedores'))).catch(() => null)
+      // 2. Sincronización delta incremental por cursores `updatedAt` (evita full-scans en Plan Spark)
+      const storedMasterTs = Number(localStorage.getItem(LAST_MASTER_TS_KEY) || 0) || 0;
+      const storedTravelsTs = Number(localStorage.getItem(LAST_TRAVELS_TS_KEY) || 0) || 0;
+      const storedProvTs = Number(localStorage.getItem(LAST_PROVEEDORES_TS_KEY) || 0) || 0;
+
+      const hasLocalMaster =
+        this.state.trucks.length > 0 ||
+        this.state.drivers.length > 0 ||
+        this.state.trailers.length > 0 ||
+        this.state.producers.length > 0;
+      const hasLocalTravels = this.state.travels.length > 0;
+
+      const effectiveMasterCursor = !forceFullSync && hasLocalMaster && storedMasterTs > 0 ? storedMasterTs : 0;
+      const effectiveTravelsCursor = !forceFullSync && hasLocalTravels && storedTravelsTs > 0 ? storedTravelsTs : 0;
+      const shouldFetchProveedores =
+        Boolean(user) &&
+        (forceFullSync || storedProvTs === 0 || (syncStartTime - storedProvTs) >= PROVEEDORES_TTL_MS);
+
+      const masterQuery =
+        effectiveMasterCursor > 0
+          ? query(collection(db, 'master_data'), where('updatedAt', '>', effectiveMasterCursor))
+          : query(collection(db, 'master_data'));
+      const travelsQuery =
+        effectiveTravelsCursor > 0
+          ? query(collection(db, 'travels'), where('updatedAt', '>', effectiveTravelsCursor))
+          : query(collection(db, 'travels'));
+
+      const masterPromise = getDocs(masterQuery);
+      const travelsPromise = user ? getDocs(travelsQuery) : Promise.resolve(null);
+      const proveedoresPromise = shouldFetchProveedores
+        ? getDocs(
+            !forceFullSync && storedProvTs > 0
+              ? query(collection(db, 'proveedores'), where('updatedAt', '>', storedProvTs))
+              : query(collection(db, 'proveedores'))
+          ).catch(() => null)
         : Promise.resolve(null);
 
       const [masterSnap, travelsSnap, proveedoresSnap] = await Promise.all([
@@ -1274,7 +1328,7 @@ class PersistenceStore {
         });
       }
 
-      if (!downloadedConfig) {
+      if (!downloadedConfig && (forceFullSync || effectiveMasterCursor === 0)) {
         try {
           const cfgSnap = await getDoc(doc(db, 'master_data', 'APP_CONFIG_default'));
           if (cfgSnap.exists()) {
@@ -1429,7 +1483,12 @@ class PersistenceStore {
       );
 
       localStorage.setItem(LAST_MASTER_TS_KEY, String(Math.max(maxMasterUpdatedAt, syncStartTime)));
-      localStorage.setItem(LAST_TRAVELS_TS_KEY, String(Math.max(maxTravelUpdatedAt, syncStartTime)));
+      if (user) {
+        localStorage.setItem(LAST_TRAVELS_TS_KEY, String(Math.max(maxTravelUpdatedAt, syncStartTime)));
+        if (shouldFetchProveedores && proveedoresSnap) {
+          localStorage.setItem(LAST_PROVEEDORES_TS_KEY, String(syncStartTime));
+        }
+      }
 
       if (!user) {
         const msg = 'Iniciá sesión con Google para descargar viajes de Firestore.';
@@ -1457,6 +1516,9 @@ class PersistenceStore {
       }
 
       this.lastSyncSuccessAt = Date.now();
+      try {
+        localStorage.setItem(LAST_SYNC_SUCCESS_KEY, String(this.lastSyncSuccessAt));
+      } catch {}
       this.emit({
         travels: nextTravels,
         trucks: nextTrucks,
@@ -1479,7 +1541,7 @@ class PersistenceStore {
         producersCount: nextProducers.length,
       };
     } catch (err) {
-      const errMsg = err instanceof Error ? err.message : String(err);
+      const errMsg = formatFletesSyncError(err);
       console.error('Error en sincronización Firestore:', err);
       this.emit({
         syncStatus: navigator.onLine ? 'error' : 'offline',

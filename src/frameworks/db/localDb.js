@@ -67,3 +67,22 @@ localDb.version(6).stores({
   sync_metadata: 'key',
   app_config: 'key'
 });
+
+// Versión 7: tablas locales incrementales para transactions, operator_transactions y fiscal_invoices
+// para eliminar full-collection scans en Clientes y Comprobantes ARCA (protección cuota Plan Spark).
+localDb.version(7).stores({
+  travels: 'id, status, updatedAt',
+  faenas_detalle: 'id, status, tropa, garron, destination, dispatchDate, barcode, titularNombre, updatedAt',
+  clientes: 'id, name, updatedAt',
+  sync_logs: '++id, timestamp, status',
+  cash_extractions: 'id, cashSessionId, butcheryName, status, timestamp, updatedAt',
+  employee_time_logs: 'id, employeeId, establishmentId, status, checkInTime, checkOutTime, updatedAt',
+  accounting_entries: 'id, collectionName, date, updatedAt',
+  check_operations: 'id, ownerUid, status, updatedAt',
+  achuras_stock: 'id, tropa, availableQuantity, date, updatedAt',
+  transactions: 'id, clientId, checkId, updatedAt, createdAt',
+  operator_transactions: 'id, operatorId, checkId, updatedAt, createdAt',
+  fiscal_invoices: 'id, updatedAt',
+  sync_metadata: 'key',
+  app_config: 'key'
+});

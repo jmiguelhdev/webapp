@@ -125,7 +125,7 @@ export class ClientPresenter {
 
       this.render();
     } catch (e) {
-      this.ui.showError("Error al cargar clientes: " + e.message);
+      this.ui.showError('Error al cargar clientes y cuentas corrientes', e);
     } finally {
       if (!silent) this.ui.hideLoading();
     }
@@ -150,7 +150,7 @@ export class ClientPresenter {
       this.transactions.sort((a,b) => (b.createdAt || 0) - (a.createdAt || 0));
       this.render();
     } catch (e) {
-      this.ui.showError("Error al cargar transacciones: " + e.message);
+      this.ui.showError('Error al cargar transacciones de cuenta corriente', e);
     } finally {
       this.ui.hideLoading();
     }

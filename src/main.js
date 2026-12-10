@@ -34,6 +34,16 @@ import { DailyCashClosingsUI } from './frameworks/ui/screens/DailyCashClosingsUI
 import { ToastService } from './frameworks/ui/components/ToastService.js';
 import { ConfirmModal } from './frameworks/ui/components/ConfirmModal.js';
 import { CommandPalette } from './frameworks/ui/components/CommandPalette.js';
+import { describeFirebaseError } from './domain/utils/firebaseErrorFormatter.js';
+
+function escapeHtml(text) {
+  return String(text ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
 
 
 // Render Git commit version badge in header dynamically
@@ -265,12 +275,54 @@ const uiInterface = {
     }
   },
   hideLoading: () => uiInterface.showLoading(false),
-  showError: (msg) => { 
+  showWarning: (msg, duration = 6500) => {
+    ToastService.warning(msg, duration);
+  },
+  showError: (msgOrContext, errorObj = null) => {
     uiInterface.hideLoading();
-    content.innerHTML = `<div class="alert error" style="margin: 2rem; padding: 1rem; background: rgba(239, 68, 68, 0.1); border: 1px solid var(--danger); border-radius: 12px; color: var(--danger);">
-      <strong>⚠️ Error:</strong> ${msg}
-      <button onclick="location.reload()" class="btn-primary" style="margin-top: 1rem; display: block; background: var(--danger);">Reintentar</button>
-    </div>`; 
+    const info = errorObj
+      ? describeFirebaseError(errorObj, typeof msgOrContext === 'string' ? msgOrContext : '')
+      : describeFirebaseError(msgOrContext);
+
+    if (info.isFirebaseError) {
+      const contextLine = info.context
+        ? `<div style="font-size: 0.9rem; margin-top: 0.35rem; color: var(--text-main);"><strong>Operación:</strong> ${escapeHtml(info.context)}${info.collection ? ` <code style="font-size: 0.82rem; opacity: 0.85;">(${escapeHtml(info.collection)})</code>` : ''}</div>`
+        : '';
+      const actionBox = info.action
+        ? `<div style="margin-top: 0.85rem; padding: 0.75rem 0.9rem; background: rgba(255, 255, 255, 0.04); border-left: 3px solid var(--warning, #f59e0b); border-radius: 6px; color: var(--text-main); font-size: 0.9rem; line-height: 1.45;"><strong>💡 Qué podés hacer:</strong> ${escapeHtml(info.action)}</div>`
+        : '';
+      const techLine = (info.code || info.technicalDetail)
+        ? `<div style="margin-top: 0.75rem; font-size: 0.78rem; color: var(--text-muted); font-family: monospace; word-break: break-word;">Detalle técnico: ${info.code ? `[${escapeHtml(info.code)}] ` : ''}${escapeHtml(info.technicalDetail)}</div>`
+        : '';
+
+      content.innerHTML = `<div class="alert error" style="margin: 2rem; padding: 1.25rem 1.5rem; background: rgba(239, 68, 68, 0.08); border: 1px solid var(--danger); border-radius: 12px; color: var(--danger); max-width: 780px;">
+        <div style="font-size: 1.05rem; font-weight: 700; display: flex; align-items: center; gap: 0.5rem;">
+          <span>⚠️</span>
+          <span>${escapeHtml(info.title)}</span>
+        </div>
+        ${contextLine}
+        <p style="margin: 0.75rem 0 0; color: var(--text-main); line-height: 1.5; font-size: 0.93rem;">${escapeHtml(info.summary)}</p>
+        ${actionBox}
+        ${techLine}
+        <div style="margin-top: 1.1rem; display: flex; flex-wrap: wrap; gap: 0.75rem;">
+          <button onclick="location.reload()" class="btn-primary" style="background: var(--danger);">Reintentar</button>
+          <button id="error-back-dashboard-btn" class="btn-secondary" type="button">Volver al Dashboard</button>
+        </div>
+      </div>`;
+      const backBtn = content.querySelector('#error-back-dashboard-btn');
+      if (backBtn) backBtn.addEventListener('click', () => navigateTo('dashboard'));
+      return;
+    }
+
+    content.innerHTML = `<div class="alert error" style="margin: 2rem; padding: 1rem 1.25rem; background: rgba(239, 68, 68, 0.1); border: 1px solid var(--danger); border-radius: 12px; color: var(--danger); max-width: 720px;">
+      <strong>⚠️ Error:</strong> ${escapeHtml(info.summary)}
+      <div style="margin-top: 1rem; display: flex; flex-wrap: wrap; gap: 0.75rem;">
+        <button onclick="location.reload()" class="btn-primary" style="background: var(--danger);">Reintentar</button>
+        <button id="error-back-dashboard-btn" class="btn-secondary" type="button">Volver al Dashboard</button>
+      </div>
+    </div>`;
+    const backBtn = content.querySelector('#error-back-dashboard-btn');
+    if (backBtn) backBtn.addEventListener('click', () => navigateTo('dashboard'));
   },
   renderTravels: (options) => {
     uiInterface.hideLoading();
@@ -477,6 +529,22 @@ window.addEventListener('app:sync-completed', (e) => {
   }
 });
 
+// Notify user (rate-limited) when background sync is blocked by Spark quota / Firestore permissions
+let lastSyncFailToastAt = 0;
+window.addEventListener('app:sync-failed', (e) => {
+  const detail = e.detail || {};
+  if (detail.category !== 'QUOTA_EXCEEDED' && detail.category !== 'PERMISSION_OR_QUOTA') {
+    return;
+  }
+  const now = Date.now();
+  if ((now - lastSyncFailToastAt) < 2 * 60 * 1000) return;
+  lastSyncFailToastAt = now;
+  ToastService.warning(
+    detail.error || 'Sincronización con Firestore pausada: posible límite diario de lecturas del Plan Spark excedido. Trabajando con caché local.',
+    9000
+  );
+});
+
 // Global Logout Listener
 window.addEventListener('app:logout', () => {
   signOut(auth).then(() => {
@@ -636,6 +704,7 @@ const navigateTo = (view, role = currentUserRole) => {
     switch (view) {
       case 'travels': 
         travelPresenter.updateView();
+        SyncService.syncTravels({ force: false, notify: true }).catch(() => {});
         break;
       case 'dashboard':
         travelPresenter.showDashboard();
@@ -652,12 +721,16 @@ const navigateTo = (view, role = currentUserRole) => {
       break;
     case 'checks':
       checkPresenter.loadData();
+      SyncService.syncChecks({ force: false, notify: true }).catch(() => {});
       break;
     case 'accounting':
       accountingPresenter.loadData();
+      SyncService.syncAccounting('accounting_entries', { force: false, notify: true }).catch(() => {});
+      SyncService.syncCashExtractions({ force: false, notify: true }).catch(() => {});
       break;
     case 'frigorifico':
       frigorificoPresenter.loadData();
+      SyncService.syncAccounting('frigorifico_entries', { force: false, notify: true }).catch(() => {});
       break;
     case 'fiscal-invoices': {
       if (!fiscalInvoicesUIInstance) {
@@ -675,6 +748,7 @@ const navigateTo = (view, role = currentUserRole) => {
     }
     case 'establishments':
       establishmentPresenter.loadData();
+      SyncService.syncTimeLogs({ force: false, notify: true }).catch(() => {});
       break;
     case 'master-data':
       logisticsPresenter.loadTrucks(); // By default load trucks, UI will have tabs

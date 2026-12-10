@@ -1,7 +1,14 @@
 // src/api/LogisticsApi.js
 import { collection, getDocs, doc, setDoc, deleteDoc, getDoc, query, where, limit, startAfter } from 'firebase/firestore';
 import { db, auth } from '../../firebase.js';
-import { _getCached, _setCached, _invalidateCached, TTL_5MIN, TTL_10MIN } from './common.js';
+import { localDb } from '../../frameworks/db/localDb.js';
+import {
+  TTL_10MIN,
+  TTL_6H,
+  getOrFetchPersistentConfig,
+  invalidatePersistentConfig,
+  tagFirestoreError
+} from './common.js';
 
 const MASTER_DATA_COLLECTION = 'master_data';
 const TRAVELS_COLLECTION = 'travels';
@@ -52,20 +59,22 @@ function createTravelPayload(domainObject) {
 // -- MASTER DATA (Drivers, Trailers, Trucks, Config) --
 
 export async function fetchMasterDataByType(type) {
-  const cacheKey = `master_data_${type}`;
-  const cached = _getCached(cacheKey);
-  if (cached) return cached;
-
-  const colRef = collection(db, MASTER_DATA_COLLECTION);
-  const q = query(colRef, where('type', '==', type));
-  const snapshot = await getDocs(q);
-  const results = [];
-  snapshot.forEach(docSnap => {
-    const parsed = parseData(docSnap);
-    if (parsed) results.push(parsed);
-  });
-  _setCached(cacheKey, results, TTL_5MIN);
-  return results;
+  const cacheKey = `master_data:${type}`;
+  return getOrFetchPersistentConfig(
+    cacheKey,
+    async () => {
+      const colRef = collection(db, MASTER_DATA_COLLECTION);
+      const q = query(colRef, where('type', '==', type));
+      const snapshot = await getDocs(q);
+      const results = [];
+      snapshot.forEach(docSnap => {
+        const parsed = parseData(docSnap);
+        if (parsed) results.push(parsed);
+      });
+      return results;
+    },
+    { memoryTtlMs: TTL_10MIN, persistentTtlMs: TTL_6H, collectionName: MASTER_DATA_COLLECTION, isValid: Array.isArray }
+  );
 }
 
 export async function fetchProducersPaginated(limitCount = 20, lastVisibleDoc = null) {
@@ -107,37 +116,33 @@ export async function fetchTrucks() {
 export async function saveMasterData(id, type, domainObject) {
   const docId = `${type}_${id}`;
   const payload = createMasterDataPayload(id, type, domainObject);
-  await setDoc(doc(db, MASTER_DATA_COLLECTION, docId), payload);
-  _invalidateCached(`master_data_${type}`);
-  if (type === 'APP_CONFIG') {
-    _invalidateCached('logistics_app_config');
+  try {
+    await setDoc(doc(db, MASTER_DATA_COLLECTION, docId), payload);
+  } catch (err) {
+    throw tagFirestoreError(err, MASTER_DATA_COLLECTION);
   }
+  const keysToClear = [`master_data:${type}`];
+  if (type === 'APP_CONFIG') {
+    keysToClear.push('logistics_app_config');
+  }
+  await invalidatePersistentConfig(...keysToClear);
   return domainObject;
 }
 
 export async function deleteMasterData(id, type) {
   const docId = `${type}_${id}`;
-  await deleteDoc(doc(db, MASTER_DATA_COLLECTION, docId));
-  _invalidateCached(`master_data_${type}`);
+  try {
+    await deleteDoc(doc(db, MASTER_DATA_COLLECTION, docId));
+  } catch (err) {
+    throw tagFirestoreError(err, MASTER_DATA_COLLECTION);
+  }
+  await invalidatePersistentConfig(`master_data:${type}`);
 }
 
 // -- CONFIGURATION --
 
 export async function getAppConfig() {
   const cacheKey = 'logistics_app_config';
-  const cached = _getCached(cacheKey);
-  if (cached) return cached;
-
-  const docRef = doc(db, MASTER_DATA_COLLECTION, 'APP_CONFIG_default');
-  const docSnap = await getDoc(docRef);
-  if (docSnap.exists()) {
-    const config = parseData(docSnap);
-    if (config) {
-      _setCached(cacheKey, config, TTL_10MIN);
-      return config;
-    }
-  }
-  // Return default values if not found
   const defaultConfig = {
     id: 'default',
     defaultDriverPricePerKmSimple: 150.0,
@@ -147,36 +152,71 @@ export async function getAppConfig() {
     simulationFreightPriceSimple: 2500.0,
     simulationFreightPriceDouble: 3100.0
   };
-  _setCached(cacheKey, defaultConfig, TTL_10MIN);
-  return defaultConfig;
+
+  return getOrFetchPersistentConfig(
+    cacheKey,
+    async () => {
+      const docRef = doc(db, MASTER_DATA_COLLECTION, 'APP_CONFIG_default');
+      const docSnap = await getDoc(docRef);
+      if (docSnap.exists()) {
+        const config = parseData(docSnap);
+        if (config) return config;
+      }
+      return defaultConfig;
+    },
+    { memoryTtlMs: TTL_10MIN, persistentTtlMs: TTL_6H, collectionName: MASTER_DATA_COLLECTION }
+  );
 }
 
-// -- TRAVELS --
+// -- TRAVELS (Local-First desde IndexedDB `localDb.travels`, 0 lecturas Firestore) --
 
 export async function fetchTravels() {
-  const cacheKey = 'logistics_travels';
-  const cached = _getCached(cacheKey);
-  if (cached) return cached;
+  try {
+    const localTravels = await localDb.travels.toArray();
+    if (localTravels.length > 0) {
+      return localTravels;
+    }
+  } catch (dbErr) {
+    console.warn('[LogisticsApi] Error leyendo travels locales:', dbErr);
+  }
 
-  const colRef = collection(db, TRAVELS_COLLECTION);
-  const snapshot = await getDocs(colRef);
-  const results = [];
-  snapshot.forEach(docSnap => {
-    const parsed = parseData(docSnap);
-    if (parsed) results.push(parsed);
-  });
-  _setCached(cacheKey, results, TTL_5MIN);
-  return results;
+  try {
+    const colRef = collection(db, TRAVELS_COLLECTION);
+    const snapshot = await getDocs(colRef);
+    const results = [];
+    snapshot.forEach(docSnap => {
+      const parsed = parseData(docSnap);
+      if (parsed) results.push({ ...parsed, id: String(parsed.id || docSnap.id), updatedAt: docSnap.data()?.updatedAt || Date.now() });
+    });
+    if (results.length > 0) {
+      await localDb.travels.bulkPut(results).catch(() => {});
+    }
+    return results;
+  } catch (err) {
+    throw tagFirestoreError(err, TRAVELS_COLLECTION);
+  }
 }
 
 export async function saveTravel(domainObject) {
   const payload = createTravelPayload(domainObject);
-  await setDoc(doc(db, TRAVELS_COLLECTION, payload.id), payload);
-  _invalidateCached('logistics_travels');
+  try {
+    await setDoc(doc(db, TRAVELS_COLLECTION, payload.id), payload);
+  } catch (err) {
+    throw tagFirestoreError(err, TRAVELS_COLLECTION);
+  }
+  try {
+    await localDb.travels.put({ ...domainObject, id: String(payload.id), updatedAt: payload.updatedAt });
+  } catch {}
   return domainObject;
 }
 
 export async function deleteTravel(id) {
-  await deleteDoc(doc(db, TRAVELS_COLLECTION, String(id)));
-  _invalidateCached('logistics_travels');
+  try {
+    await deleteDoc(doc(db, TRAVELS_COLLECTION, String(id)));
+  } catch (err) {
+    throw tagFirestoreError(err, TRAVELS_COLLECTION);
+  }
+  try {
+    await localDb.travels.delete(String(id));
+  } catch {}
 }

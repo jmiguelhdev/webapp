@@ -1,7 +1,16 @@
 // src/api/TravelApi.js
-import { collection, getDocs, doc, updateDoc, setDoc, query, where, deleteDoc, onSnapshot } from 'firebase/firestore';
+import { collection, getDocs, doc, updateDoc, setDoc, query, where, deleteDoc } from 'firebase/firestore';
 import { localDb } from '../../frameworks/db/localDb.js';
-import { _getCached, _setCached, _invalidateCached, TTL_5MIN, TTL_10MIN, parseFirestoreDoc, fetchAndParseRootCollection } from './common.js';
+import {
+  TTL_5MIN,
+  TTL_10MIN,
+  TTL_6H,
+  getOrFetchPersistentConfig,
+  invalidatePersistentConfig,
+  parseFirestoreDoc,
+  fetchAndParseRootCollection,
+  tagFirestoreError
+} from './common.js';
 
 export async function fetchTravels(db, uid) {
   return localDb.travels.toArray();
@@ -12,30 +21,32 @@ export async function fetchBuys(db, uid) {
 }
 
 export async function fetchTrucks(db, uid) {
-  const cacheKey = 'master_data:TRUCK';
-  const cached = _getCached(cacheKey);
-  if (cached) return cached;
   if (!uid) throw new Error("UID is required to fetch data");
-  const collRef = collection(db, 'master_data');
-  const q = query(collRef, where('type', '==', 'TRUCK'));
-  const snapshot = await getDocs(q);
-  const result = snapshot.docs.map(docSnap => parseFirestoreDoc(docSnap)).filter(Boolean);
-  _setCached(cacheKey, result, TTL_10MIN);
-  return result;
+  return getOrFetchPersistentConfig(
+    'master_data:TRUCK',
+    async () => {
+      const collRef = collection(db, 'master_data');
+      const q = query(collRef, where('type', '==', 'TRUCK'));
+      const snapshot = await getDocs(q);
+      return snapshot.docs.map(docSnap => parseFirestoreDoc(docSnap)).filter(Boolean);
+    },
+    { memoryTtlMs: TTL_10MIN, persistentTtlMs: TTL_6H, collectionName: 'master_data', isValid: Array.isArray }
+  );
 }
 
-/** Fetch master data of a specific type (AGENT, DRIVER, etc.) */
+/** Fetch master data of a specific type (AGENT, DRIVER, etc.) with 6h persistent IndexedDB cache */
 export async function fetchMasterData(db, uid, type) {
-  const cacheKey = `master_data:${type}`;
-  const cached = _getCached(cacheKey);
-  if (cached) return cached;
   if (!uid) throw new Error("UID is required to fetch data");
-  const collRef = collection(db, 'master_data');
-  const q = query(collRef, where('type', '==', type));
-  const snapshot = await getDocs(q);
-  const result = snapshot.docs.map(docSnap => parseFirestoreDoc(docSnap)).filter(Boolean);
-  _setCached(cacheKey, result, TTL_10MIN);
-  return result;
+  return getOrFetchPersistentConfig(
+    `master_data:${type}`,
+    async () => {
+      const collRef = collection(db, 'master_data');
+      const q = query(collRef, where('type', '==', type));
+      const snapshot = await getDocs(q);
+      return snapshot.docs.map(docSnap => parseFirestoreDoc(docSnap)).filter(Boolean);
+    },
+    { memoryTtlMs: TTL_10MIN, persistentTtlMs: TTL_6H, collectionName: 'master_data', isValid: Array.isArray }
+  );
 }
 
 /** 
@@ -91,59 +102,62 @@ export async function deleteTravel(db, uid, travelId) {
   await localDb.travels.delete(String(travelId));
 }
 
-/** Subscribe in real-time to travels collection */
+/** Local-First stub: evita listeners onSnapshot globales que disparan lecturas en Spark */
 export function subscribeToTravels(db, uid, callback, onError) {
-  if (!uid) throw new Error("UID is required to subscribe to travels");
-  const collRef = collection(db, 'travels');
-  
-  return onSnapshot(collRef, (snapshot) => {
-    const travels = snapshot.docs.map(docSnap => parseFirestoreDoc(docSnap)).filter(Boolean);
-    callback(travels);
-  }, onError);
+  console.log('[TravelApi] subscribeToTravels usa modo Local-First (sin onSnapshot global).');
+  fetchTravels(db, uid).then(callback).catch(onError || (() => {}));
+  return () => {};
 }
 
-/** Fetch all products from master_data */
+/** Fetch all products from master_data (6h persistent IndexedDB cache) */
 export async function fetchProducts(db) {
-  const cacheKey = 'master_data:PRODUCT';
-  const cached = _getCached(cacheKey);
-  if (cached) return cached;
-  const collRef = collection(db, 'master_data');
-  const q = query(collRef, where('type', '==', 'PRODUCT'));
-  const snapshot = await getDocs(q);
-  const result = snapshot.docs.map(docSnap => parseFirestoreDoc(docSnap)).filter(Boolean);
-  _setCached(cacheKey, result, TTL_10MIN);
-  return result;
+  return getOrFetchPersistentConfig(
+    'master_data:PRODUCT',
+    async () => {
+      const collRef = collection(db, 'master_data');
+      const q = query(collRef, where('type', '==', 'PRODUCT'));
+      const snapshot = await getDocs(q);
+      return snapshot.docs.map(docSnap => parseFirestoreDoc(docSnap)).filter(Boolean);
+    },
+    { memoryTtlMs: TTL_10MIN, persistentTtlMs: TTL_6H, collectionName: 'master_data', isValid: Array.isArray }
+  );
 }
 
-/** Fetch raw material products from master_data */
+/** Fetch raw material products from master_data (6h persistent IndexedDB cache) */
 export async function fetchRawMaterialProducts(db) {
-  const cacheKey = 'master_data:RAW_MATERIAL_PRODUCT';
-  const cached = _getCached(cacheKey);
-  if (cached) return cached;
-  const collRef = collection(db, 'master_data');
-  const q = query(collRef, where('type', '==', 'RAW_MATERIAL_PRODUCT'));
-  const snapshot = await getDocs(q);
-  const result = snapshot.docs.map(docSnap => parseFirestoreDoc(docSnap)).filter(Boolean);
-  _setCached(cacheKey, result, TTL_10MIN);
-  return result;
+  return getOrFetchPersistentConfig(
+    'master_data:RAW_MATERIAL_PRODUCT',
+    async () => {
+      const collRef = collection(db, 'master_data');
+      const q = query(collRef, where('type', '==', 'RAW_MATERIAL_PRODUCT'));
+      const snapshot = await getDocs(q);
+      return snapshot.docs.map(docSnap => parseFirestoreDoc(docSnap)).filter(Boolean);
+    },
+    { memoryTtlMs: TTL_10MIN, persistentTtlMs: TTL_6H, collectionName: 'master_data', isValid: Array.isArray }
+  );
 }
 
-/** Fetch all providers from proveedores collection */
+/** Fetch all providers from proveedores collection (6h persistent IndexedDB cache) */
 export async function fetchProviders(db) {
-  const cacheKey = 'proveedores';
-  const cached = _getCached(cacheKey);
-  if (cached) return cached;
-  const collRef = collection(db, 'proveedores');
-  const snapshot = await getDocs(collRef);
-  const result = snapshot.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() }));
-  _setCached(cacheKey, result, TTL_5MIN);
-  return result;
+  return getOrFetchPersistentConfig(
+    'proveedores',
+    async () => {
+      const collRef = collection(db, 'proveedores');
+      const snapshot = await getDocs(collRef);
+      return snapshot.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() }));
+    },
+    { memoryTtlMs: TTL_5MIN, persistentTtlMs: TTL_6H, collectionName: 'proveedores', isValid: Array.isArray }
+  );
 }
 
 export async function saveProviderDirectly(db, providerRecord) {
-  const docRef = doc(db, 'proveedores', String(providerRecord.id));
-  await setDoc(docRef, { ...providerRecord, updatedAt: Date.now() });
-  _invalidateCached('proveedores');
+  try {
+    const docRef = doc(db, 'proveedores', String(providerRecord.id));
+    await setDoc(docRef, { ...providerRecord, updatedAt: Date.now() });
+    await invalidatePersistentConfig('proveedores');
+  } catch (err) {
+    throw tagFirestoreError(err, 'proveedores');
+  }
 }
 
 /** Save a raw material batch to frigorifico_entries collection */
@@ -152,14 +166,15 @@ export async function saveRawMaterialBatch(db, batch) {
   await setDoc(docRef, { ...batch, updatedAt: Date.now() });
 }
 
-/** Fetch all price lists from price_lists collection */
+/** Fetch all price lists from price_lists collection (6h persistent IndexedDB cache) */
 export async function fetchPriceLists(db) {
-  const cacheKey = 'price_lists';
-  const cached = _getCached(cacheKey);
-  if (cached) return cached;
-  const collRef = collection(db, 'price_lists');
-  const snapshot = await getDocs(collRef);
-  const result = snapshot.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() }));
-  _setCached(cacheKey, result, TTL_10MIN);
-  return result;
+  return getOrFetchPersistentConfig(
+    'price_lists',
+    async () => {
+      const collRef = collection(db, 'price_lists');
+      const snapshot = await getDocs(collRef);
+      return snapshot.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() }));
+    },
+    { memoryTtlMs: TTL_10MIN, persistentTtlMs: TTL_6H, collectionName: 'price_lists', isValid: Array.isArray }
+  );
 }

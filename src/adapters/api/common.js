@@ -1,10 +1,14 @@
 // src/api/common.js
 import { collection, getDocs } from 'firebase/firestore';
+import { localDb } from '../../frameworks/db/localDb.js';
 
 export const _ttlCache = new Map();
 export const TTL_2MIN  = 2 * 60 * 1000;
 export const TTL_5MIN  = 5 * 60 * 1000;
 export const TTL_10MIN = 10 * 60 * 1000;
+export const TTL_1H    = 60 * 60 * 1000;
+export const TTL_6H    = 6 * 60 * 60 * 1000;
+export const TTL_24H   = 24 * 60 * 60 * 1000;
 
 export function _getCached(key) {
   const entry = _ttlCache.get(key);
@@ -25,6 +29,111 @@ export function _invalidateCachedByPrefix(prefix) {
   for (const key of Array.from(_ttlCache.keys())) {
     if (key.startsWith(prefix)) {
       _ttlCache.delete(key);
+    }
+  }
+}
+
+/**
+ * Adjunta la colección de Firestore involucrada al error para generar mensajes descriptivos.
+ * @param {any} err
+ * @param {string} collectionName
+ * @returns {any}
+ */
+export function tagFirestoreError(err, collectionName) {
+  if (err && typeof err === 'object' && collectionName && !err.firestoreCollection) {
+    try {
+      err.firestoreCollection = collectionName;
+    } catch {
+      // Ignorar errores no extensibles
+    }
+  }
+  return err;
+}
+
+/**
+ * Lee un catálogo/configuración siguiendo estrategia de 3 niveles para minimizar lecturas en Firestore:
+ * 1) Caché en memoria (`_ttlCache`)
+ * 2) Caché persistente en IndexedDB (`localDb.app_config`) si no expiró `persistentTtlMs` (por defecto 6h)
+ * 3) Consulta a Firestore (`fetcher`), con fallback automático al dato persistido vencido si Firestore falla.
+ *
+ * @template T
+ * @param {string} cacheKey
+ * @param {() => Promise<T>} fetcher
+ * @param {Object} [options]
+ * @param {number} [options.memoryTtlMs=TTL_10MIN]
+ * @param {number} [options.persistentTtlMs=TTL_6H]
+ * @param {string} [options.collectionName='']
+ * @param {(val: any) => boolean} [options.isValid]
+ * @returns {Promise<T>}
+ */
+export async function getOrFetchPersistentConfig(cacheKey, fetcher, options = {}) {
+  const {
+    memoryTtlMs = TTL_10MIN,
+    persistentTtlMs = TTL_6H,
+    collectionName = '',
+    isValid = (val) => val !== undefined && val !== null
+  } = options;
+
+  const memCached = _getCached(cacheKey);
+  if (memCached !== null && isValid(memCached)) {
+    return memCached;
+  }
+
+  let persistedRecord = null;
+  try {
+    persistedRecord = await localDb.app_config.get(cacheKey);
+    if (
+      persistedRecord &&
+      isValid(persistedRecord.value) &&
+      (Date.now() - (persistedRecord.updatedAt || 0)) < persistentTtlMs
+    ) {
+      _setCached(cacheKey, persistedRecord.value, memoryTtlMs);
+      return persistedRecord.value;
+    }
+  } catch (dbErr) {
+    console.warn(`[PersistentCache] No se pudo leer ${cacheKey} desde IndexedDB:`, dbErr);
+  }
+
+  try {
+    const fresh = await fetcher();
+    if (isValid(fresh)) {
+      _setCached(cacheKey, fresh, memoryTtlMs);
+      try {
+        await localDb.app_config.put({
+          key: cacheKey,
+          value: fresh,
+          updatedAt: Date.now()
+        });
+      } catch (dbWriteErr) {
+        console.warn(`[PersistentCache] No se pudo escribir ${cacheKey} en IndexedDB:`, dbWriteErr);
+      }
+    }
+    return fresh;
+  } catch (err) {
+    tagFirestoreError(err, collectionName);
+    if (persistedRecord && isValid(persistedRecord.value)) {
+      console.warn(
+        `[PersistentCache] Fallo al leer "${cacheKey}" en Firestore; devolviendo caché local persistente:`,
+        err?.code || err?.message || err
+      );
+      _setCached(cacheKey, persistedRecord.value, TTL_5MIN);
+      return persistedRecord.value;
+    }
+    throw err;
+  }
+}
+
+/**
+ * Invalida tanto el caché en memoria como el persistente en IndexedDB para una o más claves.
+ * @param {...string} keys
+ */
+export async function invalidatePersistentConfig(...keys) {
+  _invalidateCached(...keys);
+  for (const key of keys) {
+    try {
+      await localDb.app_config.delete(key);
+    } catch (e) {
+      console.warn(`[PersistentCache] No se pudo invalidar ${key} en IndexedDB:`, e);
     }
   }
 }

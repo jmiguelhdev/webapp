@@ -3,14 +3,15 @@
  * @description Servicio API para consultar comprobantes fiscales de ARCA ('fiscal_invoices') y sintetizar ventas locales de 'transactions' (excluyendo operaciones financieras de cheques).
  * @module adapters/api/FiscalInvoiceApi
  */
-import { collection, getDocs, query, orderBy, limit } from 'firebase/firestore';
 import * as clientApi from './ClientApi.js';
+import { localDb } from '../../frameworks/db/localDb.js';
+import { SyncService } from '../../frameworks/services/SyncService.js';
 import { _getCached, _setCached, TTL_5MIN } from './common.js';
 
 const FISCAL_INVOICES_CACHE_KEY = 'fiscal_invoices_all';
 
 /**
- * Obtiene comprobantes fiscales y ventas exclusivas desde Firestore.
+ * Obtiene comprobantes fiscales y ventas exclusivas usando caché incremental Local-First en IndexedDB.
  * Excluye operaciones de cartera de cheques o asientos financieros de pago.
  * @param {Object} db - Instancia de Firestore.
  * @returns {Promise<Array<Object>>} Lista unificada de comprobantes de ventas.
@@ -22,21 +23,18 @@ export async function fetchFiscalInvoices(db) {
   const resultInvoices = [];
   const invoiceIds = new Set();
 
-  // Ejecutar las 3 fuentes en paralelo
-  const [snapshot, clients, rawTxs] = await Promise.all([
+  // Sincronización delta incremental en paralelo (0 lecturas si están frescas en caché)
+  const [localInvoices, clients, rawTxs] = await Promise.all([
     (async () => {
       try {
-        const invoicesRef = collection(db, 'fiscal_invoices');
-        let q;
-        try {
-          q = query(invoicesRef, orderBy('updatedAt', 'desc'), limit(500));
-        } catch (e) {
-          q = query(invoicesRef, limit(500));
-        }
-        return await getDocs(q);
+        await SyncService.syncFiscalInvoices({ force: false });
       } catch (err) {
-        console.warn('[FiscalInvoiceApi] Nota: No se pudo consultar fiscal_invoices de Firestore:', err.message);
-        return null;
+        console.warn('[FiscalInvoiceApi] Nota: No se pudo sincronizar fiscal_invoices de Firestore:', err.message);
+      }
+      try {
+        return await localDb.fiscal_invoices.toArray();
+      } catch {
+        return [];
       }
     })(),
     clientApi.fetchClients(db).catch(e => {
@@ -49,13 +47,13 @@ export async function fetchFiscalInvoices(db) {
     })
   ]);
 
-  // 1. Procesar colecciones 'fiscal_invoices' en Firestore (Solo Comprobantes ARCA)
-  if (snapshot && snapshot.docs) {
-    snapshot.docs.forEach(docSnap => {
-      const data = docSnap.data();
-      const id = docSnap.id;
+  // 1. Procesar colección local 'fiscal_invoices' (Solo Comprobantes ARCA)
+  if (Array.isArray(localInvoices)) {
+    localInvoices.forEach(inv => {
+      const id = inv.id;
+      if (!id) return;
       invoiceIds.add(id);
-      resultInvoices.push({ id, ...data });
+      resultInvoices.push(inv);
     });
   }
 

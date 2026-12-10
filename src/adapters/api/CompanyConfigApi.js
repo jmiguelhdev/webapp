@@ -5,7 +5,12 @@
  * @module adapters/api/CompanyConfigApi
  */
 import { doc, getDoc, setDoc } from 'firebase/firestore';
-import { _getCached, _setCached, _invalidateCached, TTL_10MIN } from './common.js';
+import {
+  TTL_10MIN,
+  TTL_6H,
+  getOrFetchPersistentConfig,
+  invalidatePersistentConfig
+} from './common.js';
 
 const CACHE_KEY = 'system_config:company_info';
 
@@ -67,36 +72,40 @@ export const DEFAULT_COMPANY_CONFIG = {
  * @returns {Promise<typeof DEFAULT_COMPANY_CONFIG>}
  */
 export async function fetchCompanyConfig(db) {
-  const cached = _getCached(CACHE_KEY);
-  if (cached && Array.isArray(cached.branches)) {
-    return cached;
-  }
-
   try {
-    const docRef = doc(db, 'system_config', 'company_info');
-    const docSnap = await getDoc(docRef);
-    if (docSnap.exists()) {
-      const data = docSnap.data() || {};
-      const config = {
-        companyName: data.companyName || DEFAULT_COMPANY_CONFIG.companyName,
-        slogan: data.slogan || DEFAULT_COMPANY_CONFIG.slogan,
-        description: data.description || DEFAULT_COMPANY_CONFIG.description,
-        pillars: Array.isArray(data.pillars) && data.pillars.length > 0
-          ? data.pillars
-          : DEFAULT_PILLARS,
-        branches: Array.isArray(data.branches) && data.branches.length > 0
-          ? data.branches
-          : DEFAULT_COMPANY_CONFIG.branches,
-        updatedAt: data.updatedAt || null
-      };
-      _setCached(CACHE_KEY, config, TTL_10MIN);
-      return config;
-    }
+    return await getOrFetchPersistentConfig(
+      CACHE_KEY,
+      async () => {
+        const docRef = doc(db, 'system_config', 'company_info');
+        const docSnap = await getDoc(docRef);
+        if (docSnap.exists()) {
+          const data = docSnap.data() || {};
+          return {
+            companyName: data.companyName || DEFAULT_COMPANY_CONFIG.companyName,
+            slogan: data.slogan || DEFAULT_COMPANY_CONFIG.slogan,
+            description: data.description || DEFAULT_COMPANY_CONFIG.description,
+            pillars: Array.isArray(data.pillars) && data.pillars.length > 0
+              ? data.pillars
+              : DEFAULT_PILLARS,
+            branches: Array.isArray(data.branches) && data.branches.length > 0
+              ? data.branches
+              : DEFAULT_COMPANY_CONFIG.branches,
+            updatedAt: data.updatedAt || null
+          };
+        }
+        return { ...DEFAULT_COMPANY_CONFIG };
+      },
+      {
+        memoryTtlMs: TTL_10MIN,
+        persistentTtlMs: TTL_6H,
+        collectionName: 'system_config',
+        isValid: (v) => Boolean(v && Array.isArray(v.branches))
+      }
+    );
   } catch (e) {
     console.warn('Advertencia al consultar system_config/company_info en Firestore:', e?.message || e);
+    return { ...DEFAULT_COMPANY_CONFIG };
   }
-
-  return { ...DEFAULT_COMPANY_CONFIG };
 }
 
 /**
@@ -121,6 +130,6 @@ export async function updateCompanyConfig(db, config, userEmail = '') {
   };
 
   await setDoc(docRef, payload, { merge: true });
-  _invalidateCached(CACHE_KEY);
+  await invalidatePersistentConfig(CACHE_KEY);
   return { success: true };
 }

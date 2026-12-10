@@ -3,6 +3,7 @@
  * @description Servicio centralizado y no bloqueante para notificaciones Toast.
  * Reemplaza los alerts nativos del navegador con una experiencia fluida, accesible y moderna.
  */
+import { describeFirebaseError, formatCompactFirebaseError } from '../../../domain/utils/firebaseErrorFormatter.js';
 
 export class ToastService {
   static getContainer() {
@@ -75,7 +76,10 @@ export class ToastService {
   }
 
   static error(message, duration = 5000) {
-    return this.show({ message, type: 'error', duration });
+    const info = describeFirebaseError(message);
+    const finalMessage = info.isFirebaseError ? formatCompactFirebaseError(message) : message;
+    const finalDuration = info.isFirebaseError ? Math.max(duration, 8500) : duration;
+    return this.show({ message: finalMessage, type: 'error', duration: finalDuration });
   }
 
   static warning(message, duration = 4000) {

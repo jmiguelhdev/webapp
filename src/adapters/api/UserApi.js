@@ -4,7 +4,14 @@
  * @module adapters/api/UserApi
  */
 import { doc, getDoc, getDocs, setDoc, deleteDoc, collection } from 'firebase/firestore';
-import { _getCached, _setCached, _invalidateCached, TTL_10MIN } from './common.js';
+import {
+  TTL_10MIN,
+  TTL_1H,
+  TTL_6H,
+  getOrFetchPersistentConfig,
+  invalidatePersistentConfig,
+  tagFirestoreError
+} from './common.js';
 
 /**
  * Obtiene el rol asignado al usuario activo de la sesión.
@@ -20,43 +27,59 @@ export async function fetchUserRole(db, user) {
 
 /**
  * Fetch the complete user metadata (role, email, allowed views, etc.) from user_metadata.
+ * Utiliza caché persistente de 1h en IndexedDB y fallback ante bloqueos de cuota Spark
+ * para evitar degradar a ADMIN a VISOR en recargas mientras la cuota está agotada.
  */
 export async function fetchUserMetadata(db, user) {
   if (!user || !user.uid) return { role: 'VISOR', allowedViews: [] };
-  const docRef = doc(db, 'user_metadata', user.uid);
-  const docSnap = await getDoc(docRef);
+  const cacheKey = `user_metadata:${user.uid}`;
 
-  if (docSnap.exists()) {
-    const data = docSnap.data();
-    let updates = {};
-    if (user.uid === 'iqy12KgqiDU0Z1QwwbqRSqvSpCM2' && data.role !== 'ADMIN') {
-      updates.role = 'ADMIN';
-    }
-    if (!data.email && user.email) {
-      updates.email = user.email;
-    }
-    if (Object.keys(updates).length > 0) {
-      updates.updatedAt = Date.now();
-      await setDoc(docRef, updates, { merge: true });
-    }
-    return { ...data, ...updates };
-  }
+  return getOrFetchPersistentConfig(
+    cacheKey,
+    async () => {
+      const docRef = doc(db, 'user_metadata', user.uid);
+      const docSnap = await getDoc(docRef);
 
-  const role = user.uid === 'iqy12KgqiDU0Z1QwwbqRSqvSpCM2' ? 'ADMIN' : 'VISOR';
-  const defaultMeta = { role, email: user.email || '', allowedViews: [], createdAt: Date.now() };
-  console.log(`Setting default metadata ${role} for user ${user.uid}`);
-  await setDoc(docRef, defaultMeta);
-  return defaultMeta;
+      if (docSnap.exists()) {
+        const data = docSnap.data();
+        const updates = {};
+        if (user.uid === 'iqy12KgqiDU0Z1QwwbqRSqvSpCM2' && data.role !== 'ADMIN') {
+          updates.role = 'ADMIN';
+        }
+        if (!data.email && user.email) {
+          updates.email = user.email;
+        }
+        if (Object.keys(updates).length > 0) {
+          updates.updatedAt = Date.now();
+          await setDoc(docRef, updates, { merge: true });
+        }
+        return { ...data, ...updates };
+      }
+
+      const role = user.uid === 'iqy12KgqiDU0Z1QwwbqRSqvSpCM2' ? 'ADMIN' : 'VISOR';
+      const defaultMeta = { role, email: user.email || '', allowedViews: [], createdAt: Date.now() };
+      console.log(`Setting default metadata ${role} for user ${user.uid}`);
+      await setDoc(docRef, defaultMeta);
+      return defaultMeta;
+    },
+    {
+      memoryTtlMs: TTL_10MIN,
+      persistentTtlMs: TTL_1H,
+      collectionName: 'user_metadata',
+      isValid: (v) => Boolean(v && typeof v === 'object' && v.role)
+    }
+  );
 }
 
 export async function fetchAllUsersRoles(db) {
-  const cacheKey = 'user_metadata:all';
-  const cached = _getCached(cacheKey);
-  if (cached) return cached;
-  const snapshot = await getDocs(collection(db, 'user_metadata'));
-  const result = snapshot.docs.map(doc => ({ uid: doc.id, ...doc.data() }));
-  _setCached(cacheKey, result, TTL_10MIN);
-  return result;
+  return getOrFetchPersistentConfig(
+    'user_metadata:all',
+    async () => {
+      const snapshot = await getDocs(collection(db, 'user_metadata'));
+      return snapshot.docs.map(docSnap => ({ uid: docSnap.id, ...docSnap.data() }));
+    },
+    { memoryTtlMs: TTL_10MIN, persistentTtlMs: TTL_6H, collectionName: 'user_metadata', isValid: Array.isArray }
+  );
 }
 
 export async function saveUserRole(db, uid, role, allowedViews = null) {
@@ -65,12 +88,20 @@ export async function saveUserRole(db, uid, role, allowedViews = null) {
   if (allowedViews !== null) {
     updateData.allowedViews = allowedViews;
   }
-  await setDoc(docRef, updateData, { merge: true });
-  _invalidateCached('user_metadata:all');
+  try {
+    await setDoc(docRef, updateData, { merge: true });
+  } catch (err) {
+    throw tagFirestoreError(err, 'user_metadata');
+  }
+  await invalidatePersistentConfig('user_metadata:all', `user_metadata:${uid}`);
 }
 
 export async function deleteUserMetadata(db, uid) {
-  const docRef = doc(db, 'user_metadata', uid);
-  await deleteDoc(docRef);
-  _invalidateCached('user_metadata:all');
+  try {
+    const docRef = doc(db, 'user_metadata', uid);
+    await deleteDoc(docRef);
+  } catch (err) {
+    throw tagFirestoreError(err, 'user_metadata');
+  }
+  await invalidatePersistentConfig('user_metadata:all', `user_metadata:${uid}`);
 }

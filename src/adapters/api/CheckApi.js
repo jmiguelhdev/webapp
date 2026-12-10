@@ -25,13 +25,20 @@ export async function saveCheckOperation(db, uid, operation) {
   const dataToSave = { ...data, ownerUid: uid, updatedAt: now };
 
   let finalId = id;
-  if (id) {
-    docRef = doc(db, 'check_operations', id);
-    await updateDoc(docRef, dataToSave);
-  } else {
-    dataToSave.createdAt = now;
-    docRef = await addDoc(collRef, dataToSave);
-    finalId = docRef.id;
+  try {
+    if (id) {
+      docRef = doc(db, 'check_operations', id);
+      await updateDoc(docRef, dataToSave);
+    } else {
+      dataToSave.createdAt = now;
+      docRef = await addDoc(collRef, dataToSave);
+      finalId = docRef.id;
+    }
+  } catch (err) {
+    if (err && typeof err === 'object' && !err.firestoreCollection) {
+      err.firestoreCollection = 'check_operations';
+    }
+    throw err;
   }
 
   // Escribir en IndexedDB (Write-Through)
@@ -50,7 +57,14 @@ export async function saveCheckOperation(db, uid, operation) {
 
 export async function deleteCheckOperation(db, operationId) {
   const docRef = doc(db, 'check_operations', operationId);
-  await deleteDoc(docRef);
+  try {
+    await deleteDoc(docRef);
+  } catch (err) {
+    if (err && typeof err === 'object' && !err.firestoreCollection) {
+      err.firestoreCollection = 'check_operations';
+    }
+    throw err;
+  }
 
   // Eliminar en IndexedDB
   try {

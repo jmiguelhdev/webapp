@@ -5,7 +5,12 @@
  * @module adapters/api/SecurityConfigApi
  */
 import { doc, getDoc, setDoc } from 'firebase/firestore';
-import { _getCached, _setCached, _invalidateCached, TTL_5MIN } from './common.js';
+import {
+  TTL_5MIN,
+  TTL_6H,
+  getOrFetchPersistentConfig,
+  invalidatePersistentConfig
+} from './common.js';
 
 const CACHE_KEY = 'system_config:security';
 
@@ -21,29 +26,33 @@ export const DEFAULT_SECURITY_CONFIG = {
  * @returns {Promise<{masterPin: string, gatekeeperUser: string, gatekeeperPass: string}>}
  */
 export async function fetchSecurityConfig(db) {
-  const cached = _getCached(CACHE_KEY);
-  if (cached && cached.masterPin && cached.gatekeeperUser) {
-    return cached;
-  }
-
   try {
-    const docRef = doc(db, 'system_config', 'security');
-    const docSnap = await getDoc(docRef);
-    if (docSnap.exists()) {
-      const data = docSnap.data() || {};
-      const config = {
-        masterPin: String(data.masterPin || DEFAULT_SECURITY_CONFIG.masterPin).trim(),
-        gatekeeperUser: String(data.gatekeeperUser || DEFAULT_SECURITY_CONFIG.gatekeeperUser).trim(),
-        gatekeeperPass: String(data.gatekeeperPass || DEFAULT_SECURITY_CONFIG.gatekeeperPass).trim()
-      };
-      _setCached(CACHE_KEY, config, TTL_5MIN);
-      return config;
-    }
+    return await getOrFetchPersistentConfig(
+      CACHE_KEY,
+      async () => {
+        const docRef = doc(db, 'system_config', 'security');
+        const docSnap = await getDoc(docRef);
+        if (docSnap.exists()) {
+          const data = docSnap.data() || {};
+          return {
+            masterPin: String(data.masterPin || DEFAULT_SECURITY_CONFIG.masterPin).trim(),
+            gatekeeperUser: String(data.gatekeeperUser || DEFAULT_SECURITY_CONFIG.gatekeeperUser).trim(),
+            gatekeeperPass: String(data.gatekeeperPass || DEFAULT_SECURITY_CONFIG.gatekeeperPass).trim()
+          };
+        }
+        return { ...DEFAULT_SECURITY_CONFIG };
+      },
+      {
+        memoryTtlMs: TTL_5MIN,
+        persistentTtlMs: TTL_6H,
+        collectionName: 'system_config',
+        isValid: (v) => Boolean(v && v.masterPin && v.gatekeeperUser)
+      }
+    );
   } catch (e) {
     console.warn('Advertencia al consultar system_config/security en Firestore:', e?.message || e);
+    return { ...DEFAULT_SECURITY_CONFIG };
   }
-
-  return { ...DEFAULT_SECURITY_CONFIG };
 }
 
 /**
@@ -77,7 +86,7 @@ export async function updateMasterPin(db, newPin, userEmail = '') {
   };
 
   await setDoc(docRef, payload, { merge: true });
-  _invalidateCached(CACHE_KEY);
+  await invalidatePersistentConfig(CACHE_KEY);
   return { success: true };
 }
 
@@ -109,7 +118,7 @@ export async function updateGatekeeperCredentials(db, username, password, userEm
   };
 
   await setDoc(docRef, payload, { merge: true });
-  _invalidateCached(CACHE_KEY);
+  await invalidatePersistentConfig(CACHE_KEY);
   return { success: true };
 }
 

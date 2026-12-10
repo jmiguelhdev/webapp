@@ -1,6 +1,7 @@
 // src/adapters/presenters/CheckPresenter.js
 import { Check } from '../../domain/entities/Check.js';
 import { GetChecksSummary } from '../../domain/usecases/GetChecksSummary.js';
+import { formatCompactFirebaseError } from '../../domain/utils/firebaseErrorFormatter.js';
 import { printBuyOperationReport, generateBuyOperationExcel } from '../../frameworks/ui/reports/ReportService.js';
 
 /**
@@ -71,10 +72,19 @@ export class CheckPresenter {
       localStorage.removeItem('checks_contacts');
     }
     try {
+      let operatorsError = null;
       const [clients, travels, operators, checksList] = await Promise.all([
         this.checkRepository.getContacts(),
         this.checkRepository.getTravels(this.currentUserUid),
-        this.operatorRepository ? this.operatorRepository.getOperators() : Promise.resolve([]),
+        this.operatorRepository
+          ? this.operatorRepository.getOperators().catch((opErr) => {
+              // Degradación controlada: los cheques, clientes y viajes son Local-First (IndexedDB),
+              // así que un bloqueo de cuota Spark o permisos en `check_operators` no debe impedir abrir el módulo.
+              console.warn('[CheckPresenter] No se pudieron cargar operadores desde Firestore (check_operators):', opErr);
+              operatorsError = opErr;
+              return Array.isArray(this.operators) ? this.operators : [];
+            })
+          : Promise.resolve([]),
         this.checkRepository.fetchChecks(this.currentUserUid)
       ]);
 
@@ -117,8 +127,16 @@ export class CheckPresenter {
       }
       if (!silent) this.ui.hideLoading();
       this.render();
+
+      if (operatorsError && !silent && typeof this.ui.showWarning === 'function') {
+        const detail = formatCompactFirebaseError(
+          operatorsError,
+          'Se abrió Gestión de Cheques con caché local, pero no se pudieron actualizar los operadores'
+        );
+        this.ui.showWarning(detail, 9000);
+      }
     } catch (e) {
-      this.ui.showError("Error al cargar cheques: " + e.message);
+      this.ui.showError('Error al cargar cheques', e);
       if (!silent) this.ui.hideLoading();
     }
   }
@@ -338,7 +356,7 @@ export class CheckPresenter {
       await this.syncTransactions(processed);
       await this.loadData();
     } catch (e) {
-      this.ui.showError("Error al guardar operación: " + e.message);
+      this.ui.showError('Error al guardar operación de cheque', e);
     } finally {
       this.ui.hideLoading();
     }
@@ -357,7 +375,7 @@ export class CheckPresenter {
       await this.deleteTransactions(id);
       await this.loadData();
     } catch (e) {
-      this.ui.showError("Error al eliminar: " + e.message);
+      this.ui.showError('Error al eliminar cheque', e);
     } finally {
       this.ui.hideLoading();
     }
@@ -506,7 +524,7 @@ export class CheckPresenter {
       this.isBatchBuyActive = false;
       await this.loadData();
     } catch (e) {
-      this.ui.showError('Error al guardar lote de cheques: ' + e.message);
+      this.ui.showError('Error al guardar lote de cheques', e);
     } finally {
       this.ui.hideLoading();
     }
@@ -560,7 +578,7 @@ export class CheckPresenter {
       }
       await this.loadData();
     } catch (e) {
-      this.ui.showError('Error al guardar venta masiva: ' + e.message);
+      this.ui.showError('Error al guardar venta masiva de cheques', e);
     } finally {
       this.ui.hideLoading();
     }
@@ -615,7 +633,7 @@ export class CheckPresenter {
       await this.loadData();
       alert("Venta deshecha con éxito. Los cheques volvieron a estar en cartera.");
     } catch (e) {
-      this.ui.showError("Error al deshacer la venta: " + e.message);
+      this.ui.showError('Error al deshacer la venta de cheques', e);
     } finally {
       this.ui.hideLoading();
     }
