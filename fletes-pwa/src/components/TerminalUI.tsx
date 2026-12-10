@@ -249,6 +249,7 @@ export function SearchablePicker<T extends { id: number }>({
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [isFocused, setIsFocused] = useState(false);
+  const [viewportMaxH, setViewportMaxH] = useState<number | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   const selectedItem = useMemo(
@@ -282,6 +283,14 @@ export function SearchablePicker<T extends { id: number }>({
 
   useEffect(() => {
     if (!open) return;
+    const updateViewportHeight = () => {
+      const vv = window.visualViewport;
+      const h = vv ? vv.height : window.innerHeight;
+      setViewportMaxH(Math.max(240, Math.floor(h - 24)));
+    };
+    updateViewportHeight();
+    window.visualViewport?.addEventListener('resize', updateViewportHeight);
+    window.addEventListener('resize', updateViewportHeight);
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
@@ -290,7 +299,11 @@ export function SearchablePicker<T extends { id: number }>({
       }
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      window.visualViewport?.removeEventListener('resize', updateViewportHeight);
+      window.removeEventListener('resize', updateViewportHeight);
+      window.removeEventListener('keydown', onKeyDown);
+    };
   }, [open]);
 
   useEffect(() => {
@@ -365,7 +378,13 @@ export function SearchablePicker<T extends { id: number }>({
               }
             }}
           >
-            <div className="t-modal-sheet t-picker-sheet" role="dialog" aria-modal="true" aria-labelledby={pickerTitleId}>
+            <div
+              className="t-modal-sheet t-picker-sheet"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby={pickerTitleId}
+              style={viewportMaxH ? { maxHeight: `${viewportMaxH}px` } : undefined}
+            >
               {/* Header */}
               <div className="t-modal-header">
                 <div>

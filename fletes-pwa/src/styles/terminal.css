@@ -996,6 +996,15 @@ body.t-modal-open {
 
 .t-modal-backdrop.t-picker-backdrop {
   z-index: 140;
+  align-items: flex-start;
+  padding: calc(12px + var(--safe-top)) 10px 12px;
+}
+
+@media (min-width: 640px) {
+  .t-modal-backdrop.t-picker-backdrop {
+    align-items: center;
+    padding: 24px;
+  }
 }
 
 .t-modal-sheet {
@@ -1022,6 +1031,7 @@ body.t-modal-open {
 }
 
 .t-picker-sheet {
+  border-radius: 14px;
   max-height: 86vh;
   max-height: 86dvh;
 }

@@ -119,7 +119,7 @@ test('TravelCalculator.prorateReduction zeroes stale reduce when basis and qty a
   assert.equal(out.listOfProducers[0].listOfProducts[0].reduce, 0);
 });
 
-test('TravelCalculator.calculateTaxes preserves manual neto when isIvaManual is true', () => {
+test('TravelCalculator.calculateTaxes recalculates neto, ganancias, and factura when isIvaManual is true', () => {
   const cfg = createDefaultConfig({ ivaRate: 10.5, gananciasRate: 2.0, gananciasMinThreshold: 0 });
   const p = createProduct({
     quantity: 10,
@@ -127,14 +127,14 @@ test('TravelCalculator.calculateTaxes preserves manual neto when isIvaManual is 
     roughing: 0,
     price: 1000,
     isIvaManual: true,
-    taxes: { id: 1, date: '', bill: { neto: 500000, iva: 105000, ganancias: 0 } }, // 21% IVA manual
+    taxes: { id: 1, date: '', bill: { neto: 999999, iva: 21000, ganancias: 0 } },
   });
   const buy = createBuy({ listOfProducers: [createProducer({ listOfProducts: [p] })] });
   const out = TravelCalculator.calculateTaxes(buy, new Set(), cfg);
   const bill = out.listOfProducers[0].listOfProducts[0].taxes.bill;
-  assert.equal(bill.neto, 500000);
-  assert.equal(bill.iva, 105000);
-  assert.equal(bill.ganancias, 10000);
+  assert.equal(bill.neto, 200000);
+  assert.equal(bill.iva, 21000);
+  assert.equal(bill.ganancias, 4000);
 });
 
 test('TruckEfficiencyCalculator.findPreviousKmOnPump resolves chronological previous reading', () => {

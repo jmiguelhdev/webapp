@@ -147,13 +147,10 @@ export const TravelCalculator = {
             }
 
             const existingIva = product.taxes?.bill?.iva || 0;
-            const existingNeto = product.taxes?.bill?.neto || 0;
             const productNeto = product.isIvaManual
-              ? existingNeto > 0
-                ? existingNeto
-                : ivaRate > 0
-                  ? existingIva / ivaRate
-                  : 0
+              ? ivaRate > 0
+                ? existingIva / ivaRate
+                : 0
               : getProductFactura(product) / (1.0 + ivaRate);
 
             const ivaCalculated = product.isIvaManual ? existingIva : productNeto * ivaRate;
