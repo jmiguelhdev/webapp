@@ -46,13 +46,13 @@ import {
   exportProducerLiquidationPdf,
   exportTravelPdf,
 } from '../services/exporters';
+import { CBUHelper } from '../utils/cbuHelper';
 import { Formatters, TerminalHaptics } from '../utils/formatters';
 import {
   MetricCard,
   ModalSheet,
   NumericInput,
   OdometerScanModal,
-  PromptDialog,
   SearchablePicker,
   StatusBadge,
 } from '../components/TerminalUI';
@@ -129,21 +129,61 @@ export const TravelFormModal: React.FC<{
     setQuickProducerOpen(true);
   };
 
-  const confirmQuickProducer = (name: string) => {
-    const newProd = createProducer({
-      name: name.trim(),
+  const confirmQuickProducer = async (data: { name: string; cuit: string; cbu: string }) => {
+    const trimmed = data.name.trim();
+    const cleanCuit = Formatters.cuit(data.cuit);
+    const cleanCbu = CBUHelper.cleanDigits(data.cbu);
+    if (!trimmed) {
+      setQuickProducerOpen(false);
+      return;
+    }
+
+    const existing = store.producers.find(
+      (p) => p.name.trim().toLowerCase() === trimmed.toLowerCase()
+    );
+    const catalogProd = existing
+      ? {
+          ...existing,
+          cuit: existing.cuit || cleanCuit,
+          cbu: existing.cbu || cleanCbu,
+        }
+      : createProducer({
+          name: trimmed,
+          cuit: cleanCuit,
+          cbu: cleanCbu,
+        });
+
+    if (!existing || (!existing.cuit && cleanCuit) || (!existing.cbu && cleanCbu)) {
+      try {
+        await persistence.saveProducer(catalogProd);
+      } catch (err) {
+        onToast?.(
+          err instanceof Error ? err.message : 'Error al guardar el productor en el catálogo.'
+        );
+      }
+    }
+
+    const travelProd: Producer = {
+      ...catalogProd,
       listOfProducts: [createProduct({ name: 'NOVILLO' })],
-    });
-    setForm((prev) =>
-      recalculateBuy({
+    };
+
+    setForm((prev) => {
+      if (prev.buy.listOfProducers.some((p) => p.id === travelProd.id)) {
+        return prev;
+      }
+      return recalculateBuy({
         ...prev,
         buy: {
           ...prev.buy,
-          listOfProducers: [...prev.buy.listOfProducers, newProd],
+          listOfProducers: [...prev.buy.listOfProducers, travelProd],
         },
-      })
-    );
+      });
+    });
     setQuickProducerOpen(false);
+    if (!existing) {
+      onToast?.(`Productor "${trimmed}" guardado en el catálogo.`);
+    }
   };
 
   const updateProduct = (producerId: number, productId: number, patch: Partial<Product>) => {
@@ -893,15 +933,128 @@ export const TravelFormModal: React.FC<{
         />
       )}
 
-      <PromptDialog
-        open={quickProducerOpen}
-        title="Productor Rápido"
-        label="Nombre / Razón social del productor"
-        placeholder="Ej: Estancia La Esperanza"
-        confirmLabel="Agregar"
-        onCancel={() => setQuickProducerOpen(false)}
-        onConfirm={confirmQuickProducer}
-      />
+      {quickProducerOpen && (
+        <QuickProducerModal
+          onClose={() => setQuickProducerOpen(false)}
+          onConfirm={confirmQuickProducer}
+        />
+      )}
+    </ModalSheet>
+  );
+};
+
+const QuickProducerModal: React.FC<{
+  onClose: () => void;
+  onConfirm: (data: { name: string; cuit: string; cbu: string }) => Promise<void>;
+}> = ({ onClose, onConfirm }) => {
+  const [name, setName] = useState('');
+  const [cuit, setCuit] = useState('');
+  const [cbu, setCbu] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const cuitValid = CBUHelper.isValidCUIT(cuit);
+  const cbuValid = CBUHelper.isValidCBU(cbu);
+  const bankInfo = CBUHelper.decode(cbu);
+  const canSubmit = name.trim().length > 0 && cuitValid && cbuValid && !saving;
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canSubmit) return;
+    setSaving(true);
+    try {
+      await onConfirm({ name, cuit, cbu });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <ModalSheet
+      title="Nuevo Productor Rápido"
+      onClose={onClose}
+      zIndex={180}
+      footer={
+        <>
+          <button type="button" className="t-btn t-btn-muted t-btn-sm" onClick={onClose}>
+            Cancelar
+          </button>
+          <button
+            type="submit"
+            form="quick-producer-form"
+            className="t-btn t-btn-filled t-btn-sm"
+            disabled={!canSubmit}
+          >
+            {saving ? 'Guardando...' : 'Guardar y Agregar'}
+          </button>
+        </>
+      }
+    >
+      <form
+        id="quick-producer-form"
+        onSubmit={handleSubmit}
+        style={{ display: 'flex', flexDirection: 'column', gap: 12 }}
+      >
+        <div className="t-field">
+          <label className="t-label">Nombre / Razón social</label>
+          <input
+            type="text"
+            className="t-input"
+            required
+            autoFocus
+            placeholder="Ej: Estancia La Esperanza"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+          />
+        </div>
+
+        <div className="t-field">
+          <div className="t-row-between" style={{ marginBottom: 4 }}>
+            <label className="t-label" style={{ margin: 0 }}>CUIT</label>
+            <span
+              className="tabular-nums"
+              style={{
+                fontSize: '0.7rem',
+                color: cuitValid ? 'var(--t-emerald-text)' : 'var(--t-amber-text)',
+              }}
+            >
+              {cuitValid ? 'CUIT válido ✓' : '11 dígitos requeridos'}
+            </span>
+          </div>
+          <input
+            type="text"
+            inputMode="numeric"
+            className="t-input tabular-nums"
+            required
+            placeholder="20-12345678-6"
+            value={cuit}
+            onChange={(e) => setCuit(e.target.value)}
+          />
+        </div>
+
+        <div className="t-field">
+          <div className="t-row-between" style={{ marginBottom: 4 }}>
+            <label className="t-label" style={{ margin: 0 }}>CBU / CVU</label>
+            <span
+              className="tabular-nums"
+              style={{
+                fontSize: '0.7rem',
+                color: cbuValid ? 'var(--t-emerald-text)' : 'var(--t-amber-text)',
+              }}
+            >
+              {cbuValid ? `✓ ${bankInfo.bankName}` : '22 dígitos requeridos'}
+            </span>
+          </div>
+          <input
+            type="text"
+            inputMode="numeric"
+            className="t-input tabular-nums"
+            required
+            placeholder="22 dígitos (CBU o CVU)"
+            value={cbu}
+            onChange={(e) => setCbu(e.target.value)}
+          />
+        </div>
+      </form>
     </ModalSheet>
   );
 };
