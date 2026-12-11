@@ -2,103 +2,650 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Funciones auxiliares de seguridad
+    // ===============================================================
+    // Assumed Data Models
+    // ===============================================================
+    //
+    // Collection: user_metadata
+    // Document ID: {userId} (Firebase Auth UID)
+    // Fields:
+    //   - role: string (required, allowed: 'ADMIN', 'SUPERVISOR', 'OPERATOR', 'OPERARIO', 'VISOR'; immutable for non-admins)
+    //   - email: string | null (optional, max 128 chars)
+    //   - allowedViews: list<string> | null (optional, max 50 items; immutable for non-admins; empty/absent on self-create)
+    //   - createdAt: int/number >= 0 | timestamp | null (optional; immutable once set for non-admins)
+    //   - updatedAt: int/number >= 0 | timestamp | null (optional)
+    //
+    // Collection: desktop_users
+    // Document ID: {username} (3..100 chars)
+    // Fields (dual-write canonical permissions + 18 legacy boolean flags):
+    //   - username: string (required, 3..100 chars, must match {username})
+    //   - password: string (required, max 512 chars — PBKDF2 $s256$ hash)
+    //   - role: string (required, allowed: 'ADMIN', 'SUPERVISOR', 'OPERATOR', 'VISOR')
+    //   - updatedAt: int/number >= 0 (required)
+    //   - firebaseUid: string | null (optional, max 128 chars)
+    //   - isDeleted: bool (optional)
+    //   - permissions: list<string> | null (optional, max 50 items — AppPermission enum names)
+    //   - canSell, canExtractCash, canCloseCash, canManageFiados, canViewAudit,
+    //     canManageSettings, canDashboard, canSync, canOrders, canAccounts,
+    //     canRawMaterials, canInterStoreReception, canStockSnapshot, canTraceability,
+    //     canExpenses, canAttendance, canVoidSales, canPriceLists: bool (optional)
+    //
+    // Collection: system_config
+    // Document ID: 'security'
+    // Fields:
+    //   - masterPin: string (optional if gatekeeper set, 4..256 chars)
+    //   - gatekeeperUser: string (optional, 3..100 chars — webApp Paso 1)
+    //   - gatekeeperPass: string (optional, 4..256 chars — webApp Paso 1)
+    //   - updatedAt: int/number >= 0 | timestamp | null (optional)
+    //   - updatedBy: string | null (optional, max 128 chars)
+    // Document ID: 'ttl_policies', 'company_info', 'mobile_branch', 'branch_visibility', etc.
+    //   - Read: authenticated; Write/Delete: Master Admin only (bounded key count & metadata types).
+    //
+    // Collection: config
+    // Document ID: 'camaras'
+    //   - list: list (required, max 100 cold chambers)
+    //   - updatedAt: int/number >= 0 | timestamp | null (optional)
+    // Document ID: 'prices'
+    //   - prices: map (required, max 200 category entries)
+    //   - updatedAt: int/number >= 0 | timestamp | null (optional)
+    // Document ID: 'faena'
+    //   - authorizedButcheryName: string (required, 0..128 chars; '' = sin restricción)
+    //   - updatedAt: int/number >= 0 | timestamp | null (optional)
+    // Document ID: other documents -> Read: authenticated; Write/Delete: Master Admin only.
+    //
+    // Operational Collections (~36 collections + subcollections):
+    //   - Read: authenticated
+    //   - Create/Update: authenticated + isValidOperationalDoc (<= 120 keys, valid optional updatedAt & isDeleted)
+    //   - Delete:
+    //       * Immutable accounting/audit collections (transactions, transacciones, sales, fiscal_invoices,
+    //         cash_sessions, daily_cash_closings/**, profitability_analyses/**): Master Admin only.
+    //       * Legacy Android hard-delete collections (clientes, production_batches, cash_extractions):
+    //         authenticated until Android sync migrates fully to soft-delete.
+    //       * All other operational collections: Admin or Supervisor.
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions: Authentication, RBAC & Validation
+    // ===============================================================
+
+    // Nota de migración futura: actualmente se permite cualquier sesión autenticada (incluyendo
+    // clientes Android legacy que pudieran usar `sign_in_provider == 'anonymous'`). Una vez completada
+    // la migración de todas las terminales a Email/Password + Custom Claims, endurecer con:
+    // `request.auth != null && request.auth.token.firebase.sign_in_provider != 'anonymous'`.
     function isAuthenticated() {
       return request.auth != null;
     }
 
-    // Configuración del sistema, portada institucional, seguridad y sucursal móvil
+    function isSelf(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Fast-path: prioriza el Custom Claim `role` del token (0 lecturas a Firestore).
+    // Fallback: consulta `user_metadata/{uid}` para compatibilidad 100% con terminales aún sin claims.
+    function getUserRole() {
+      return ('role' in request.auth.token && request.auth.token.role is string)
+        ? request.auth.token.role
+        : (exists(/databases/$(database)/documents/user_metadata/$(request.auth.uid))
+            ? get(/databases/$(database)/documents/user_metadata/$(request.auth.uid)).data.get('role', null)
+            : null);
+    }
+
+    function isMasterAdmin() {
+      return isAuthenticated() && (
+        request.auth.uid == "iqy12KgqiDU0Z1QwwbqRSqvSpCM2" ||
+        request.auth.uid == "SKleI2h1hfOE1kOeCSi0QKsHEBJ3" ||
+        ('admin' in request.auth.token && request.auth.token.admin == true) ||
+        getUserRole() == "ADMIN"
+      );
+    }
+
+    function isAdminOrSupervisor() {
+      return isMasterAdmin() || (isAuthenticated() && getUserRole() == "SUPERVISOR");
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isNonNegativeNumber(val) {
+      return (val is int || val is float) && val >= 0;
+    }
+
+    function isOptionalTimestampOrEpoch(data, field) {
+      return !(field in data) ||
+        data[field] == null ||
+        isNonNegativeNumber(data[field]) ||
+        data[field] is timestamp;
+    }
+
+    function isOptionalBool(data, field) {
+      return !(field in data) || data[field] is bool;
+    }
+
+    function isOptionalNullableBool(data, field) {
+      return !(field in data) || data[field] == null || data[field] is bool;
+    }
+
+    function isOptionalNullableString(data, field, maxLen) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    // ===============================================================
+    // Domain Validators (usados en create y update)
+    // ===============================================================
+
+    // Validación de esquema, tipos y límites de tamaño para user_metadata
+    // Nota: Incluye 'OPERARIO' y campos 'allowedViews', 'createdAt', 'updatedAt' para compatibilidad con webApp.
+    function isValidUserMetadata(data) {
+      return data.keys().hasOnly(['role', 'email', 'allowedViews', 'createdAt', 'updatedAt']) &&
+        ('role' in data && data.role is string && data.role in ['ADMIN', 'SUPERVISOR', 'OPERATOR', 'OPERARIO', 'VISOR']) &&
+        isOptionalNullableString(data, 'email', 128) &&
+        (!('allowedViews' in data) || data.allowedViews == null ||
+          (data.allowedViews is list && data.allowedViews.size() <= 50 &&
+            (data.allowedViews.size() == 0 || (data.allowedViews[0] is string && data.allowedViews[0].size() <= 64)))) &&
+        isOptionalTimestampOrEpoch(data, 'createdAt') &&
+        isOptionalTimestampOrEpoch(data, 'updatedAt');
+    }
+
+    // Creación de metadatos:
+    // - Master Admin puede crear cualquier perfil válido.
+    // - El propio usuario solo puede auto-registrarse con rol mínimo 'VISOR' y sin vistas privilegiadas.
+    function canCreateUserMetadata(userId) {
+      return isMasterAdmin() || (
+        isSelf(userId) &&
+        request.resource.data.role == 'VISOR' &&
+        (!('allowedViews' in request.resource.data) ||
+          request.resource.data.allowedViews == null ||
+          request.resource.data.allowedViews.size() == 0)
+      );
+    }
+
+    // Actualización de metadatos:
+    // - Master Admin puede modificar cualquier perfil (rol, allowedViews, email).
+    // - El propio usuario solo puede completar campos no privilegiados (ej. email, updatedAt),
+    //   manteniendo estrictamente inmutables `role`, `allowedViews` y `createdAt` (si ya existía).
+    function canUpdateUserMetadata(userId) {
+      return isMasterAdmin() || (
+        isSelf(userId) &&
+        'role' in resource.data &&
+        resource.data.role != 'ADMIN' &&
+        request.resource.data.role == resource.data.role &&
+        areImmutableFieldsUnchanged(['allowedViews']) &&
+        (!('createdAt' in resource.data) ||
+          ('createdAt' in request.resource.data && request.resource.data.createdAt == resource.data.createdAt))
+      );
+    }
+
+    // Validación estricta de esquema dual-write para desktop_users/{username}
+    function isValidDesktopUser(data, username) {
+      return data.keys().hasOnly([
+          'username', 'password', 'role', 'updatedAt',
+          'firebaseUid', 'isDeleted', 'permissions',
+          'canSell', 'canExtractCash', 'canCloseCash', 'canManageFiados',
+          'canViewAudit', 'canManageSettings', 'canDashboard', 'canSync',
+          'canOrders', 'canAccounts', 'canRawMaterials', 'canInterStoreReception',
+          'canStockSnapshot', 'canTraceability', 'canExpenses', 'canAttendance',
+          'canVoidSales', 'canPriceLists'
+        ]) &&
+        ('username' in data && data.username is string &&
+          data.username.size() >= 3 && data.username.size() <= 100 &&
+          data.username == username) &&
+        ('password' in data && data.password is string && data.password.size() <= 512) &&
+        ('role' in data && data.role is string && data.role in ['ADMIN', 'SUPERVISOR', 'OPERATOR', 'VISOR']) &&
+        ('updatedAt' in data && isNonNegativeNumber(data.updatedAt)) &&
+        isOptionalNullableString(data, 'firebaseUid', 128) &&
+        isOptionalBool(data, 'isDeleted') &&
+        (!('permissions' in data) || data.permissions == null ||
+          (data.permissions is list && data.permissions.size() <= 50 &&
+            (data.permissions.size() == 0 || (data.permissions[0] is string && data.permissions[0].size() <= 64)))) &&
+        isOptionalBool(data, 'canSell') &&
+        isOptionalBool(data, 'canExtractCash') &&
+        isOptionalBool(data, 'canCloseCash') &&
+        isOptionalBool(data, 'canManageFiados') &&
+        isOptionalBool(data, 'canViewAudit') &&
+        isOptionalBool(data, 'canManageSettings') &&
+        isOptionalBool(data, 'canDashboard') &&
+        isOptionalBool(data, 'canSync') &&
+        isOptionalBool(data, 'canOrders') &&
+        isOptionalBool(data, 'canAccounts') &&
+        isOptionalBool(data, 'canRawMaterials') &&
+        isOptionalBool(data, 'canInterStoreReception') &&
+        isOptionalBool(data, 'canStockSnapshot') &&
+        isOptionalBool(data, 'canTraceability') &&
+        isOptionalBool(data, 'canExpenses') &&
+        isOptionalBool(data, 'canAttendance') &&
+        isOptionalBool(data, 'canVoidSales') &&
+        isOptionalBool(data, 'canPriceLists');
+    }
+
+    // Validación estricta para system_config/security (masterPin + credenciales gatekeeper de webApp)
+    function isValidSecurityConfig(data) {
+      return data.keys().hasOnly(['masterPin', 'gatekeeperUser', 'gatekeeperPass', 'updatedAt', 'updatedBy']) &&
+        (('masterPin' in data) || ('gatekeeperUser' in data && 'gatekeeperPass' in data)) &&
+        (!('masterPin' in data) || (data.masterPin is string && data.masterPin.size() >= 4 && data.masterPin.size() <= 256)) &&
+        (!('gatekeeperUser' in data) || (data.gatekeeperUser is string && data.gatekeeperUser.size() >= 3 && data.gatekeeperUser.size() <= 100)) &&
+        (!('gatekeeperPass' in data) || (data.gatekeeperPass is string && data.gatekeeperPass.size() >= 4 && data.gatekeeperPass.size() <= 256)) &&
+        isOptionalTimestampOrEpoch(data, 'updatedAt') &&
+        isOptionalNullableString(data, 'updatedBy', 128);
+    }
+
+    // Validación base para otros documentos de system_config (ttl_policies, company_info, mobile_branch, branch_visibility)
+    function isValidGenericSystemConfig(data) {
+      return data.keys().size() <= 100 &&
+        isOptionalTimestampOrEpoch(data, 'updatedAt') &&
+        isOptionalNullableString(data, 'updatedBy', 128);
+    }
+
+    // Validación para config/camaras (cámaras frigoríficas de faena)
+    function isValidConfigCamaras(data) {
+      return data.keys().hasOnly(['list', 'updatedAt']) &&
+        ('list' in data && data.list is list && data.list.size() <= 100) &&
+        isOptionalTimestampOrEpoch(data, 'updatedAt');
+    }
+
+    // Validación para config/prices (precios de despacho por categoría)
+    function isValidConfigPrices(data) {
+      return data.keys().hasOnly(['prices', 'updatedAt']) &&
+        ('prices' in data && data.prices is map && data.prices.keys().size() <= 200) &&
+        isOptionalTimestampOrEpoch(data, 'updatedAt');
+    }
+
+    // Validación para config/faena (sucursal autorizada para operar el módulo de Faena)
+    function isValidConfigFaena(data) {
+      return data.keys().hasOnly(['authorizedButcheryName', 'updatedAt']) &&
+        ('authorizedButcheryName' in data && data.authorizedButcheryName is string && data.authorizedButcheryName.size() <= 128) &&
+        isOptionalTimestampOrEpoch(data, 'updatedAt');
+    }
+
+    // Validación base para otros documentos de config/
+    function isValidGenericConfig(data) {
+      return data.keys().size() <= 100 &&
+        isOptionalTimestampOrEpoch(data, 'updatedAt');
+    }
+
+    // Validación liviana base para colecciones operativas (compatibilidad total con POS/Desktop/Android/WebApp)
+    function isValidOperationalDoc(data) {
+      return data.keys().size() <= 120 &&
+        isOptionalTimestampOrEpoch(data, 'updatedAt') &&
+        isOptionalNullableBool(data, 'isDeleted');
+    }
+
+    // ── Metadatos de Usuario y Roles ──────────────────────────────────────────
+    // Lectura restringida al propio usuario o Master Admin para evitar exposición de PII (emails y roles).
+    match /user_metadata/{userId} {
+      allow read: if isSelf(userId) || isMasterAdmin();
+      allow create: if isValidUserMetadata(request.resource.data) && canCreateUserMetadata(userId);
+      allow update: if isValidUserMetadata(request.resource.data) && canUpdateUserMetadata(userId);
+      allow delete: if isMasterAdmin();
+    }
+
+    // ── Configuración del Sistema y Seguridad Global ──────────────────────────
+    // system_config/security almacena masterPin y gatekeeper: solo lectura autenticada y escritura Master Admin.
+    match /system_config/security {
+      allow read: if isAuthenticated();
+      allow create: if isMasterAdmin() && isValidSecurityConfig(request.resource.data);
+      allow update: if isMasterAdmin() && isValidSecurityConfig(request.resource.data);
+      allow delete: if isMasterAdmin();
+    }
+
+    // Otros documentos de system_config (ttl_policies, company_info, mobile_branch, branch_visibility).
+    // Guarda explícita `document != 'security'` para evitar bypass del validador de security.
     match /system_config/{document} {
-      allow read: if true;
-      allow write: if isAuthenticated();
+      allow read: if isAuthenticated() && document != 'security';
+      allow create: if isMasterAdmin() && document != 'security' && isValidGenericSystemConfig(request.resource.data);
+      allow update: if isMasterAdmin() && document != 'security' && isValidGenericSystemConfig(request.resource.data);
+      allow delete: if isMasterAdmin() && document != 'security';
     }
 
-    // Sucursales, listas de precios y catálogo de productos para consulta pública de precios
-    match /establishments/{document} {
-      allow read: if true;
-      allow write: if isAuthenticated();
+    // ── Configuración Operativa de Faena y Catálogos (config/) ────────────────
+    // Escritura permitida a ADMIN y SUPERVISOR (Desktop usa cuenta admin unificada; Android otorga FAENA_STOCK a SUPERVISOR).
+    match /config/camaras {
+      allow read: if isAuthenticated();
+      allow create: if isAdminOrSupervisor() && isValidConfigCamaras(request.resource.data);
+      allow update: if isAdminOrSupervisor() && isValidConfigCamaras(request.resource.data);
+      allow delete: if isMasterAdmin();
     }
 
-    match /price_lists/{document} {
-      allow read: if true;
-      allow write: if isAuthenticated();
+    match /config/prices {
+      allow read: if isAuthenticated();
+      allow create: if isAdminOrSupervisor() && isValidConfigPrices(request.resource.data);
+      allow update: if isAdminOrSupervisor() && isValidConfigPrices(request.resource.data);
+      allow delete: if isMasterAdmin();
     }
 
-    match /master_data/{document} {
-      allow read: if true;
-      allow write: if isAuthenticated();
+    match /config/faena {
+      allow read: if isAuthenticated();
+      allow create: if isMasterAdmin() && isValidConfigFaena(request.resource.data);
+      allow update: if isMasterAdmin() && isValidConfigFaena(request.resource.data);
+      allow delete: if isMasterAdmin();
     }
 
-    // Puntos de venta móviles generados por la app de fábrica
-    match /mobile_points_of_sale/{document} {
-      allow read: if true;
-      allow write: if isAuthenticated();
+    match /config/{document} {
+      allow read: if isAuthenticated() && document != 'camaras' && document != 'prices' && document != 'faena';
+      allow create: if isMasterAdmin() && document != 'camaras' && document != 'prices' && document != 'faena' && isValidGenericConfig(request.resource.data);
+      allow update: if isMasterAdmin() && document != 'camaras' && document != 'prices' && document != 'faena' && isValidGenericConfig(request.resource.data);
+      allow delete: if isMasterAdmin() && document != 'camaras' && document != 'prices' && document != 'faena';
     }
 
-    // Colecciones de la aplicación: Requieren usuario autenticado (Email/Password o Token Google)
+    // ── Usuarios de Sucursales y Operarios ────────────────────────────────────
+    // Lectura: se mantiene `isAuthenticated()` porque las terminales de sucursal (algunas con rol OPERATOR)
+    // y el fallback remoto de `signInWithBypass` requieren leer `desktop_users` para sincronizar operarios locales
+    // (las contraseñas se almacenan hasheadas con PBKDF2 $s256$).
+    // Escritura/Eliminación: estrictamente Master Admin con validación completa de esquema dual-write.
+    match /desktop_users/{username} {
+      allow read: if isAuthenticated();
+      allow create: if isMasterAdmin() && isValidDesktopUser(request.resource.data, username);
+      allow update: if isMasterAdmin() && isValidDesktopUser(request.resource.data, username);
+      allow delete: if isMasterAdmin();
+    }
+
+    // ── Clientes y Cuentas Corrientes ────────────────────────────────────────
+    // Nota: `clientes` mantiene `allow delete: if isAuthenticated()` temporalmente porque
+    // Android `CustomerSync.kt` aún invoca `.delete()` directo; endurecer a `isAdminOrSupervisor()` tras migrar a soft-delete.
     match /clientes/{document} {
-      allow read, write: if isAuthenticated();
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow update: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow delete: if isAuthenticated();
+    }
+    match /customers/{document} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow update: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow delete: if isAdminOrSupervisor();
+    }
+    match /clientes_premios/{document} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow update: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow delete: if isAdminOrSupervisor();
     }
 
+    // ── Proveedores ──────────────────────────────────────────────────────────
     match /proveedores/{document} {
-      allow read, write: if isAuthenticated();
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow update: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow delete: if isAdminOrSupervisor();
+    }
+    match /providers/{document} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow update: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow delete: if isAdminOrSupervisor();
     }
 
+    // ── Transacciones de Cuenta Corriente (contables inmutables: borrado solo Master Admin) ──
+    match /transactions/{document} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow update: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow delete: if isMasterAdmin();
+    }
     match /transacciones/{document} {
-      allow read, write: if isAuthenticated();
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow update: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow delete: if isMasterAdmin();
     }
 
+    // ── Ventas y Facturación Fiscal (contables inmutables: borrado solo Master Admin) ────────
     match /sales/{document} {
-      allow read, write: if isAuthenticated();
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow update: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow delete: if isMasterAdmin();
     }
-
     match /fiscal_invoices/{document} {
-      allow read, write: if isAuthenticated();
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow update: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow delete: if isMasterAdmin();
+    }
+    match /ingested_interstore_sales/{document} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow update: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow delete: if isAdminOrSupervisor();
     }
 
+    // ── Materia Prima y Rendimientos ─────────────────────────────────────────
+    match /frigorifico_entries/{document} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow update: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow delete: if isAdminOrSupervisor();
+    }
     match /raw_material_batches/{document} {
-      allow read, write: if isAuthenticated();
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow update: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow delete: if isAdminOrSupervisor();
     }
-
-    match /production_batches/{document} {
-      allow read, write: if isAuthenticated();
-    }
-
-    match /employees/{document} {
-      allow read, write: if isAuthenticated();
-    }
-
-    match /time_logs/{document} {
-      allow read, write: if isAuthenticated();
-    }
-
-    match /cash_sessions/{document} {
-      allow read, write: if isAuthenticated();
-    }
-
-    match /cash_extractions/{document} {
-      allow read, write: if isAuthenticated();
-    }
-
-    match /desktop_users/{document} {
-      allow read, write: if isAuthenticated();
-    }
-
-    match /products/{document} {
-      allow read, write: if isAuthenticated();
-    }
-
-    match /raw_material_products/{document} {
-      allow read, write: if isAuthenticated();
-    }
-
     match /performance_reports/{document} {
-      allow read, write: if isAuthenticated();
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow update: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow delete: if isAdminOrSupervisor();
+    }
+    match /faenas_detalle/{document} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow update: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow delete: if isAdminOrSupervisor();
+    }
+    match /achuras_stock/{document} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow update: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow delete: if isAdminOrSupervisor();
     }
 
-    // Regla de respaldo: Requiere autenticación
+    // ── Producción y Lotes Elaborados ────────────────────────────────────────
+    // Nota: `production_batches` mantiene `allow delete: if isAuthenticated()` temporalmente porque
+    // Android `ProductionSync.kt` aún invoca `.delete()` directo; endurecer a `isAdminOrSupervisor()` tras migrar a soft-delete.
+    match /production_batches/{document} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow update: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow delete: if isAuthenticated();
+    }
+
+    // ── Catálogos, Listas de Precios y Master Data ───────────────────────────
+    match /products/{document} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow update: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow delete: if isAdminOrSupervisor();
+    }
+    match /raw_material_products/{document} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow update: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow delete: if isAdminOrSupervisor();
+    }
+    match /price_lists/{document} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow update: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow delete: if isAdminOrSupervisor();
+    }
+    match /master_data/{document} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow update: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow delete: if isAdminOrSupervisor();
+    }
+
+    // ── Sesiones y Movimientos de Caja / Gastos ──────────────────────────────
+    // `cash_sessions` es contable/histórica: borrado físico restringido a Master Admin.
+    match /cash_sessions/{document} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow update: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow delete: if isMasterAdmin();
+    }
+    // Nota: `cash_extractions` mantiene `allow delete: if isAuthenticated()` temporalmente porque
+    // Android `CashExtractionSync.kt` aún invoca `.delete()` directo; endurecer a `isAdminOrSupervisor()` tras migrar a soft-delete.
+    match /cash_extractions/{document} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow update: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow delete: if isAuthenticated();
+    }
+    match /expenses/{document} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow update: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow delete: if isAdminOrSupervisor();
+    }
+    match /accounting_entries/{document} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow update: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow delete: if isAdminOrSupervisor();
+    }
+
+    // ── Logística y Viajes ───────────────────────────────────────────────────
+    match /travels/{document} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow update: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow delete: if isAdminOrSupervisor();
+    }
+
+    // ── Cheques y Operadores ─────────────────────────────────────────────────
+    match /check_operations/{document} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow update: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow delete: if isAdminOrSupervisor();
+    }
+    match /check_operators/{document} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow update: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow delete: if isAdminOrSupervisor();
+    }
+    // Nota: `operator_transactions` mantiene `allow delete: if isAuthenticated()` temporalmente porque
+    // `ClientApi.syncTransactionByCheck` (`CheckPresenter.syncTransactions`) invoca `deleteDoc()` directo al desvincular o reasignar un cheque; endurecer a `isAdminOrSupervisor()` tras migrar a soft-delete.
+    match /operator_transactions/{document} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow update: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow delete: if isAuthenticated();
+    }
+
+    // ── Cierres Detallados de Caja y Subcolecciones (contables inmutables: borrado solo Master Admin) ──
+    match /daily_cash_closings/{closingId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow update: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow delete: if isMasterAdmin();
+
+      match /sales_by_cut/{saleId} {
+        allow read: if isAuthenticated();
+        allow create: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+        allow update: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+        allow delete: if isMasterAdmin();
+      }
+      match /extractions/{extractionId} {
+        allow read: if isAuthenticated();
+        allow create: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+        allow update: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+        allow delete: if isMasterAdmin();
+      }
+      match /account_sales/{saleId} {
+        allow read: if isAuthenticated();
+        allow create: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+        allow update: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+        allow delete: if isMasterAdmin();
+      }
+      match /collections/{collectionId} {
+        allow read: if isAuthenticated();
+        allow create: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+        allow update: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+        allow delete: if isMasterAdmin();
+      }
+      match /raw_materials/{rawMaterialId} {
+        allow read: if isAuthenticated();
+        allow create: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+        allow update: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+        allow delete: if isMasterAdmin();
+      }
+    }
+
+    // ── Análisis de Rentabilidad y Subcolecciones (contables inmutables: borrado solo Master Admin) ───
+    match /profitability_analyses/{analysisId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow update: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow delete: if isMasterAdmin();
+
+      match /raw_materials/{id} {
+        allow read: if isAuthenticated();
+        allow create: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+        allow update: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+        allow delete: if isMasterAdmin();
+      }
+      match /sales_by_cut/{id} {
+        allow read: if isAuthenticated();
+        allow create: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+        allow update: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+        allow delete: if isMasterAdmin();
+      }
+      match /collections/{id} {
+        allow read: if isAuthenticated();
+        allow create: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+        allow update: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+        allow delete: if isMasterAdmin();
+      }
+    }
+
+    // ── Empleados, Asistencia y Establecimientos ─────────────────────────────
+    match /establishments/{establishmentId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow update: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow delete: if isAdminOrSupervisor();
+
+      match /employees/{employeeId} {
+        allow read: if isAuthenticated();
+        allow create: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+        allow update: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+        allow delete: if isAdminOrSupervisor();
+      }
+      match /time_logs/{timeLogId} {
+        allow read: if isAuthenticated();
+        allow create: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+        allow update: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+        allow delete: if isAdminOrSupervisor();
+      }
+    }
+    match /employees/{document} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow update: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow delete: if isAdminOrSupervisor();
+    }
+    match /time_logs/{document} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow update: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow delete: if isAdminOrSupervisor();
+    }
+    match /employee_time_logs/{document} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow update: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow delete: if isAdminOrSupervisor();
+    }
+
+    // ── Regla de Respaldo por Defecto: Denegar acceso a colecciones no declaradas
     match /{document=**} {
-      allow read, write: if isAuthenticated();
+      allow read, write: if false;
     }
   }
 }
