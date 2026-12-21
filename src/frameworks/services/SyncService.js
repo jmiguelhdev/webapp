@@ -621,18 +621,30 @@ export const SyncService = {
         };
 
         let items = [];
+        let ranCreatedAtSweep = false;
+        const CREATED_AT_SWEEP_COOLDOWN_MS = 60 * 60 * 1000; // 60 min (todos los escritores actuales guardan updatedAt)
         if (cursor <= 0) {
           const snap = await getDocs(collRef);
           items = snap.docs.map(mapTx);
+          ranCreatedAtSweep = true;
         } else {
+          const shouldSweepCreatedAt =
+            force ||
+            !meta?.lastCreatedAtSweepAt ||
+            (now - meta.lastCreatedAtSweepAt) >= CREATED_AT_SWEEP_COOLDOWN_MS;
           const [updSnap, crtSnap] = await Promise.all([
             getDocs(query(collRef, where('updatedAt', '>', cursor), orderBy('updatedAt', 'asc'), limit(FAENA_PAGE_SIZE))),
-            getDocs(query(collRef, where('createdAt', '>', cursor), orderBy('createdAt', 'asc'), limit(FAENA_PAGE_SIZE)))
+            shouldSweepCreatedAt
+              ? getDocs(query(collRef, where('createdAt', '>', cursor), orderBy('createdAt', 'asc'), limit(FAENA_PAGE_SIZE)))
+              : Promise.resolve(null)
           ]);
+          if (shouldSweepCreatedAt) ranCreatedAtSweep = true;
           const dedup = new Map();
           for (const d of updSnap.docs) dedup.set(d.id, mapTx(d));
-          for (const d of crtSnap.docs) {
-            if (!dedup.has(d.id)) dedup.set(d.id, mapTx(d));
+          if (crtSnap) {
+            for (const d of crtSnap.docs) {
+              if (!dedup.has(d.id)) dedup.set(d.id, mapTx(d));
+            }
           }
           items = Array.from(dedup.values());
         }
@@ -645,7 +657,11 @@ export const SyncService = {
           ? items.reduce((m, it) => Math.max(m, normalizeEpochMs(it.updatedAt), normalizeEpochMs(it.createdAt)), cursor)
           : Math.max(cursor, now);
 
-        await setMetadata(metadataKey, { lastSyncAt: nextCursor, lastCheckedAt: now });
+        await setMetadata(metadataKey, {
+          lastSyncAt: nextCursor,
+          lastCheckedAt: now,
+          lastCreatedAtSweepAt: ranCreatedAtSweep ? now : (meta?.lastCreatedAtSweepAt || 0)
+        });
 
         if (notifyEvent && items.length > 0 && typeof window !== 'undefined') {
           window.dispatchEvent(new CustomEvent('app:sync-completed', {
