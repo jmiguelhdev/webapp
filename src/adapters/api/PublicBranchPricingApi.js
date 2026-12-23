@@ -8,6 +8,7 @@
  */
 import { collection, doc, getDocs, getDoc, setDoc, query, where } from 'firebase/firestore';
 import { _getCached, _setCached, _invalidateCached, TTL_5MIN, parseFirestoreDoc } from './common.js';
+import { auth } from '../../firebase.js';
 
 const CACHE_KEY = 'branch_pricing_data:all';
 
@@ -88,7 +89,6 @@ export function filterUpcomingStops(schedule) {
 export async function syncServerPricingCache(branchesList) {
   if (!Array.isArray(branchesList) || branchesList.length === 0) return;
   try {
-    const { auth } = await import('../../firebase.js');
     const token = auth?.currentUser ? await auth.currentUser.getIdToken() : null;
     const headers = { 'Content-Type': 'application/json' };
     if (token) headers.Authorization = `Bearer ${token}`;

@@ -3,6 +3,7 @@ import express from 'express';
 import { fileURLToPath } from 'url';
 import path from 'path';
 import fs from 'fs';
+import crypto from 'crypto';
 import Afip from '@afipsdk/afip.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -385,6 +386,52 @@ app.get('/api/desktop-release/download', async (req, res) => {
       res.status(500).json({ success: false, error: 'Error descargando el instalador.' });
     }
   });
+});
+
+// Upload automatizado por HTTPS desde GitHub Actions (streaming directo a disco, protegido con secreto)
+app.post('/api/desktop-release/upload', async (req, res) => {
+  const expectedSecret = process.env.RELEASE_UPLOAD_SECRET || '';
+  const providedSecret = String(req.headers['x-release-upload-token'] || '');
+  if (!expectedSecret || !providedSecret) {
+    return res.status(401).json({ success: false, error: 'Token de publicación requerido.' });
+  }
+  const expectedBuf = Buffer.from(expectedSecret, 'utf8');
+  const providedBuf = Buffer.from(providedSecret, 'utf8');
+  if (expectedBuf.length !== providedBuf.length || !crypto.timingSafeEqual(expectedBuf, providedBuf)) {
+    return res.status(403).json({ success: false, error: 'Token de publicación inválido.' });
+  }
+
+  const rawName = String(req.query.fileName || req.headers['x-file-name'] || 'Fabrica-POS.msi');
+  const safeName = path.basename(rawName).replace(/[^a-zA-Z0-9._ -]/g, '_');
+  if (!safeName.toLowerCase().endsWith('.msi')) {
+    return res.status(400).json({ success: false, error: 'Solo se permiten archivos .msi.' });
+  }
+
+  try {
+    await fs.promises.mkdir(RELEASES_DIR, { recursive: true });
+    const finalPath = path.join(RELEASES_DIR, safeName);
+    const tmpPath = `${finalPath}.tmp`;
+    const writeStream = fs.createWriteStream(tmpPath);
+
+    await new Promise((resolve, reject) => {
+      req.pipe(writeStream);
+      writeStream.on('finish', resolve);
+      writeStream.on('error', reject);
+      req.on('error', reject);
+    });
+
+    const stat = await fs.promises.stat(tmpPath);
+    if (stat.size <= 0) {
+      await fs.promises.unlink(tmpPath).catch(() => {});
+      return res.status(400).json({ success: false, error: 'Archivo vacío.' });
+    }
+    await fs.promises.rename(tmpPath, finalPath);
+    console.log(`[Desktop Release] Publicado vía HTTPS: ${safeName} (${stat.size} bytes)`);
+    res.json({ success: true, fileName: safeName, sizeBytes: stat.size });
+  } catch (err) {
+    console.error('[Desktop Release] Error en upload HTTPS:', err.message);
+    res.status(500).json({ success: false, error: 'Error guardando el instalador.' });
+  }
 });
 
 // Serve static files from dist
