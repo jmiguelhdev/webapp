@@ -466,10 +466,12 @@ onAuthStateChanged(auth, async (user) => {
     navigateTo(startView);
     
     // Auto-load main data and start delta auto sync (sin listener global onSnapshot)
+    SyncService.setFaenaAccessChecker(() => canCurrentUserAccessFaena());
     travelPresenter.loadTravels(SHARED_DATA_SOURCE_UID);
     SyncService.startAutoSync(SHARED_DATA_SOURCE_UID, () => currentActiveView);
   } else {
     currentUser = null;
+    SyncService.setFaenaAccessChecker(null);
     SyncService.stopAutoSync();
     faenaApi.stopActiveFaenasListener();
     showPublicWelcome();
@@ -629,6 +631,12 @@ function openAuthModal(initialTarget) {
   });
 }
 
+function canCurrentUserAccessFaena() {
+  if (!currentUser) return false;
+  if (currentUserRole === 'ADMIN') return true;
+  return getAllowedViews(currentUserRole).includes('consumption');
+}
+
 function getAllowedViews(role, allowedViews = currentUserAllowedViews) {
   if (allowedViews && Array.isArray(allowedViews) && allowedViews.length > 0) {
     const list = [...allowedViews];
@@ -710,6 +718,10 @@ const navigateTo = (view, role = currentUserRole) => {
         travelPresenter.showDashboard();
         break;
     case 'consumption':
+      if (!canCurrentUserAccessFaena()) {
+        navigateTo('dashboard');
+        break;
+      }
       consumptionPresenter.loadFaenas(SHARED_DATA_SOURCE_UID);
       // Sincronización delta selectiva de Faena (respeta frescura de 5 min => 0 lecturas si está fresca)
       SyncService.syncFaena(SHARED_DATA_SOURCE_UID, { force: false }).catch(err => {
@@ -820,6 +832,7 @@ const navigateTo = (view, role = currentUserRole) => {
           securityConfig: currentSecurityConfig,
           companyConfig: currentCompanyConfig,
           currentUserUid: currentUser ? currentUser.uid : null,
+          getAuthToken: async () => (currentUser ? currentUser.getIdToken() : null),
           onSavePrices: (newPrices) => clientRepository.saveCategoryPrices(newPrices),
           onSaveClient: (client) => clientRepository.saveClient(client),
           onSaveCamaras: (list) => clientRepository.saveCamaras(list),
@@ -1082,6 +1095,15 @@ const navigateTo = (view, role = currentUserRole) => {
           </button>
           <h2 style="margin: 0;">Centro de Documentación Técnica</h2>
         </div>
+        <div class="glass-card" id="contact-desktop-release-card" style="padding: 1.5rem 2rem; width: 100%; margin-bottom: 1.5rem; display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap;">
+          <div>
+            <h3 style="margin: 0 0 0.35rem 0; font-size: 1.05rem; font-weight: 600;">💻 Instalador Desktop Windows (.msi)</h3>
+            <p id="contact-msi-status" style="margin: 0; font-size: 0.85rem; color: var(--text-muted);">Consultando disponibilidad del instalador...</p>
+          </div>
+          <button id="contact-download-msi-btn" class="btn-primary" disabled style="padding: 0.65rem 1.25rem; margin: 0; font-size: 0.85rem; border-radius: 10px; font-weight: 600;">
+            ⬇️ Descargar .msi
+          </button>
+        </div>
         <div class="glass-card" style="padding: 2rem; width: 100%;">
           <div class="accordion">
             <!-- Sección Viajes -->
@@ -1315,6 +1337,70 @@ const navigateTo = (view, role = currentUserRole) => {
         </div>
       `;
       content.querySelector('#back-to-dash').onclick = () => navigateTo('dashboard');
+      (() => {
+        const msiStatusEl = content.querySelector('#contact-msi-status');
+        const msiBtn = content.querySelector('#contact-download-msi-btn');
+        if (!msiStatusEl || !msiBtn) return;
+        let latestMeta = null;
+
+        (async () => {
+          try {
+            const token = currentUser ? await currentUser.getIdToken() : null;
+            if (!token) {
+              msiStatusEl.textContent = 'Iniciá sesión para verificar y descargar el instalador.';
+              return;
+            }
+            const resp = await fetch('/api/desktop-release', {
+              headers: { Authorization: `Bearer ${token}` }
+            });
+            if (!resp.ok) {
+              msiStatusEl.textContent = 'No se pudo consultar el instalador en este servidor.';
+              return;
+            }
+            const data = await resp.json();
+            if (!data.available) {
+              msiStatusEl.textContent = 'Todavía no hay ningún instalador .msi publicado.';
+              return;
+            }
+            latestMeta = data;
+            const sizeMb = (data.sizeBytes / (1024 * 1024)).toFixed(1);
+            const dateStr = new Date(data.updatedAt).toLocaleString('es-AR');
+            msiStatusEl.textContent = `${data.fileName} · ${sizeMb} MB · Actualizado: ${dateStr}`;
+            msiBtn.disabled = false;
+          } catch {
+            msiStatusEl.textContent = 'No se pudo verificar disponibilidad del instalador.';
+          }
+        })();
+
+        msiBtn.onclick = async () => {
+          if (!latestMeta) return;
+          msiBtn.disabled = true;
+          msiBtn.textContent = 'Descargando...';
+          try {
+            const token = currentUser ? await currentUser.getIdToken() : null;
+            if (!token) throw new Error('Sesión expirada.');
+            const resp = await fetch(latestMeta.downloadUrl || '/api/desktop-release/download', {
+              headers: { Authorization: `Bearer ${token}` }
+            });
+            if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+            const blob = await resp.blob();
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = latestMeta.fileName || 'fabrica-latest.msi';
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            URL.revokeObjectURL(url);
+            ToastService.success(`Descarga iniciada: ${latestMeta.fileName}`);
+          } catch (e) {
+            ToastService.error('Error al descargar el instalador: ' + e.message);
+          } finally {
+            msiBtn.textContent = '⬇️ Descargar .msi';
+            msiBtn.disabled = !latestMeta;
+          }
+        };
+      })();
       content.querySelectorAll('.accordion-header').forEach(header => {
         header.addEventListener('click', () => {
           const item = header.parentElement;

@@ -46,6 +46,16 @@ let lastFocusSyncTriggerAt = 0;
 let boundFocusHandler = null;
 let boundVisibilityHandler = null;
 let activeViewProvider = null;
+let faenaAccessProvider = null;
+
+function hasFaenaAccess() {
+  if (typeof faenaAccessProvider !== 'function') return true;
+  try {
+    return Boolean(faenaAccessProvider());
+  } catch {
+    return false;
+  }
+}
 
 function isQuotaBackedOff(force = false) {
   return !force && quotaBackoffUntil > Date.now();
@@ -346,6 +356,10 @@ export const SyncService = {
     };
   },
 
+  setFaenaAccessChecker(checkerFn) {
+    faenaAccessProvider = typeof checkerFn === 'function' ? checkerFn : null;
+  },
+
   /**
    * Sincronización optimizada de `faenas_detalle`:
    * - Bootstrap acotado (cursor === 0): únicamente `AVAILABLE`/`DRAFT` + despachos (`DISPATCHED`/`RECEIVED`)
@@ -472,6 +486,9 @@ export const SyncService = {
    * - Respeta ventana de frescura de 5 minutos cuando `force = false` (0 lecturas si está fresca).
    */
   async syncFaena(uid, { force = false } = {}) {
+    if (!hasFaenaAccess()) {
+      return { skipped: true, faenasCount: 0, achurasCount: 0, forbidden: true };
+    }
     if (faenaSyncInFlight) return faenaSyncInFlight;
     if (isQuotaBackedOff(force)) {
       return { skipped: true, faenasCount: 0, achurasCount: 0, backedOff: true };
@@ -912,8 +929,12 @@ export const SyncService = {
       let logsCount = 0;
 
       try {
-        // 0. Configs livianas (cacheadas 6h en IndexedDB)
-        await this.syncFaenaConfigs({ force });
+        const allowFaena = hasFaenaAccess();
+
+        // 0. Configs livianas (cacheadas 6h en IndexedDB) — solo si tiene permiso de Faena
+        if (allowFaena) {
+          await this.syncFaenaConfigs({ force });
+        }
 
         // 1. Clientes (núcleo)
         clientsCount = await this._syncGenericCollection({
@@ -935,13 +956,15 @@ export const SyncService = {
           persistBatch: (items) => localDb.travels.bulkPut(items)
         });
 
-        // 3. Faenas Detalle + Achuras (núcleo, bootstrap acotado / delta paginado)
-        const [faenaRes, achurasRes] = await Promise.all([
-          this.syncFaenasDetalle(),
-          this.syncAchurasStock()
-        ]);
-        faenasCount = faenaRes.count;
-        achurasCount = achurasRes.count;
+        // 3. Faenas Detalle + Achuras (solo usuarios con permiso 'consumption' / ADMIN)
+        if (allowFaena) {
+          const [faenaRes, achurasRes] = await Promise.all([
+            this.syncFaenasDetalle(),
+            this.syncAchurasStock()
+          ]);
+          faenasCount = faenaRes.count;
+          achurasCount = achurasRes.count;
+        }
 
         // Colecciones secundarias: solo en sincronización manual/explícita;
         // en uso normal se cargan de forma perezosa al abrir cada módulo.
@@ -1037,8 +1060,15 @@ export const SyncService = {
     if (isQuotaBackedOff(false)) return;
     switch (viewName) {
       case 'consumption':
+        if (hasFaenaAccess()) {
+          await this.syncFaena(uid, { force: false });
+        }
+        return;
       case 'dashboard':
-        await this.syncFaena(uid, { force: false });
+        // Solo refrescar Faena en segundo plano si el usuario tiene permiso explícito
+        if (hasFaenaAccess()) {
+          await this.syncFaena(uid, { force: false });
+        }
         return;
       case 'travels':
       case 'logistics-liquidations':

@@ -103,6 +103,21 @@ service cloud.firestore {
       return isMasterAdmin() || (isAuthenticated() && getUserRole() == "SUPERVISOR");
     }
 
+    function hasAllowedView(viewId) {
+      return isAuthenticated() &&
+        exists(/databases/$(database)/documents/user_metadata/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/user_metadata/$(request.auth.uid)).data.get('allowedViews', []) is list &&
+        viewId in get(/databases/$(database)/documents/user_metadata/$(request.auth.uid)).data.get('allowedViews', []);
+    }
+
+    function canReadFaena() {
+      return isMasterAdmin() || hasAllowedView('consumption');
+    }
+
+    function canWriteFaena() {
+      return isMasterAdmin() || (hasAllowedView('consumption') && getUserRole() != 'VISOR');
+    }
+
     function areImmutableFieldsUnchanged(fields) {
       return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
     }
@@ -431,15 +446,15 @@ service cloud.firestore {
       allow delete: if isAdminOrSupervisor();
     }
     match /faenas_detalle/{document} {
-      allow read: if isAuthenticated();
-      allow create: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
-      allow update: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow read: if canReadFaena();
+      allow create: if canWriteFaena() && isValidOperationalDoc(request.resource.data);
+      allow update: if canWriteFaena() && isValidOperationalDoc(request.resource.data);
       allow delete: if isAdminOrSupervisor();
     }
     match /achuras_stock/{document} {
-      allow read: if isAuthenticated();
-      allow create: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
-      allow update: if isAuthenticated() && isValidOperationalDoc(request.resource.data);
+      allow read: if canReadFaena();
+      allow create: if canWriteFaena() && isValidOperationalDoc(request.resource.data);
+      allow update: if canWriteFaena() && isValidOperationalDoc(request.resource.data);
       allow delete: if isAdminOrSupervisor();
     }
 

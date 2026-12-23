@@ -9,10 +9,11 @@ import { el } from '../../../frameworks/utils/dom.js';
  * @param {Function} onNavigate - Callback triggered when a menu link is clicked.
  * @param {string} userRole - Current user's role authorization (ADMIN, OPERARIO, VISOR).
  */
-export function renderSidebar(container, onNavigate, userRole) {
+export function renderSidebar(container, onNavigate, userRole, allowedViews = null) {
   if (!container) return;
 
   const currentRole = userRole || 'VISOR';
+  const hasCustomViews = Array.isArray(allowedViews) && allowedViews.length > 0;
 
   // --- curating navigation groups & access authorization ---
   const groups = [
@@ -59,8 +60,13 @@ export function renderSidebar(container, onNavigate, userRole) {
   let isFirstGroup = true;
 
   groups.forEach(group => {
-    // Filter visible items in this group based on current user role permissions
-    const visibleItems = group.items.filter(item => item.roles.includes(currentRole));
+    // Filter visible items in this group based on custom allowedViews (if configured) or role defaults
+    const visibleItems = group.items.filter(item => {
+      if (hasCustomViews) {
+        return item.id === 'dashboard' || item.id === 'contact' || allowedViews.includes(item.id);
+      }
+      return item.roles.includes(currentRole);
+    });
 
     if (visibleItems.length === 0) return;
 

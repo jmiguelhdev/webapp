@@ -4,6 +4,15 @@
  * @module adapters/api/AfipApi
  */
 
+import { auth } from '../../firebase.js';
+
+async function buildAuthHeaders() {
+  const user = auth?.currentUser;
+  if (!user) return {};
+  const token = await user.getIdToken();
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
 /**
  * Consulta la lista de comprobantes recibidos ('R') desde el backend.
  * @param {string} desde - Fecha inicial (YYYY-MM-DD)
@@ -11,7 +20,8 @@
  * @returns {Promise<Array<Object>>}
  */
 export async function fetchReceivedInvoices(desde, hasta) {
-  const res = await fetch(`/api/gastos?desde=${encodeURIComponent(desde)}&hasta=${encodeURIComponent(hasta)}`);
+  const headers = await buildAuthHeaders();
+  const res = await fetch(`/api/gastos?desde=${encodeURIComponent(desde)}&hasta=${encodeURIComponent(hasta)}`, { headers });
   const data = await res.json();
   if (!res.ok || !data.success) {
     throw new Error(data.error || 'Error al obtener comprobantes recibidos de ARCA');
@@ -26,7 +36,8 @@ export async function fetchReceivedInvoices(desde, hasta) {
  * @returns {Promise<Array<Object>>}
  */
 export async function fetchAccountingPipeline(desde, hasta) {
-  const res = await fetch(`/api/pipeline-atribucion?desde=${encodeURIComponent(desde)}&hasta=${encodeURIComponent(hasta)}`);
+  const headers = await buildAuthHeaders();
+  const res = await fetch(`/api/pipeline-atribucion?desde=${encodeURIComponent(desde)}&hasta=${encodeURIComponent(hasta)}`, { headers });
   const data = await res.json();
   if (!res.ok || !data.success) {
     throw new Error(data.error || 'Error al ejecutar pipeline de atribución contable ARCA');

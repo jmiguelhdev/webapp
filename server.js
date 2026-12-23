@@ -84,8 +84,18 @@ async function getActividadesNormalizadas(cuit) {
   }
 }
 
+// Middleware: requiere token válido de Firebase Auth en header Authorization: Bearer <idToken>
+async function requireFirebaseAuth(req, res, next) {
+  const user = await verifyFirebaseBearerToken(req);
+  if (!user) {
+    return res.status(401).json({ success: false, error: 'Autenticación requerida.' });
+  }
+  req.firebaseUser = user;
+  next();
+}
+
 // Endpoint 1: Obtener Comprobantes Recibidos (Mis Comprobantes - Tipo 'R')
-app.get('/api/gastos', async (req, res) => {
+app.get('/api/gastos', requireFirebaseAuth, async (req, res) => {
   try {
     if (!afip) {
       return res.status(500).json({ success: false, error: 'Cliente AFIP SDK no inicializado' });
@@ -106,7 +116,7 @@ app.get('/api/gastos', async (req, res) => {
 });
 
 // Endpoint 2: Pipeline de Atribución Contable e Imputación Inteligente
-app.get('/api/pipeline-atribucion', async (req, res) => {
+app.get('/api/pipeline-atribucion', requireFirebaseAuth, async (req, res) => {
   try {
     if (!afip) {
       return res.status(500).json({ success: false, error: 'Cliente AFIP SDK no inicializado' });
@@ -256,7 +266,7 @@ app.get('/api/public-pricing', (req, res) => {
 });
 
 // Endpoint 2: Actualizar la caché del servidor desde el panel administrativo
-app.post('/api/public-pricing', async (req, res) => {
+app.post('/api/public-pricing', requireFirebaseAuth, async (req, res) => {
   const { branches } = req.body;
   if (!Array.isArray(branches) || branches.length === 0) {
     return res.status(400).json({ success: false, error: 'Colección de sucursales requerida en formato Array.' });
@@ -277,6 +287,103 @@ app.post('/api/public-pricing', async (req, res) => {
     message: 'Caché de precios del servidor actualizado con éxito.',
     count: branches.length,
     timestamp: Date.now()
+  });
+});
+
+// ==========================================================================
+// DISTRIBUCIÓN PRIVADA DEL INSTALADOR WINDOWS (.msi) SOLO PARA LOGUEADOS
+// ==========================================================================
+const RELEASES_DIR = path.join(__dirname, 'data', 'releases');
+const FIREBASE_WEB_API_KEY = process.env.FIREBASE_API_KEY || process.env.VITE_FIREBASE_API_KEY || '';
+
+async function verifyFirebaseBearerToken(req) {
+  const authHeader = req.headers.authorization || '';
+  if (!authHeader.startsWith('Bearer ')) {
+    return null;
+  }
+  const idToken = authHeader.slice('Bearer '.length).trim();
+  if (!idToken || !FIREBASE_WEB_API_KEY) {
+    return null;
+  }
+  try {
+    const response = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(FIREBASE_WEB_API_KEY)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken })
+      }
+    );
+    if (!response.ok) return null;
+    const payload = await response.json();
+    const user = payload?.users?.[0];
+    return user?.localId ? { uid: user.localId, email: user.email || '' } : null;
+  } catch (err) {
+    console.warn('[Desktop Release] Error validando token Firebase:', err.message);
+    return null;
+  }
+}
+
+async function resolveLatestMsiRelease() {
+  try {
+    await fs.promises.mkdir(RELEASES_DIR, { recursive: true });
+    const entries = await fs.promises.readdir(RELEASES_DIR, { withFileTypes: true });
+    const msiFiles = [];
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      if (!entry.name.toLowerCase().endsWith('.msi')) continue;
+      const safeName = path.basename(entry.name);
+      const fullPath = path.join(RELEASES_DIR, safeName);
+      const stat = await fs.promises.stat(fullPath);
+      msiFiles.push({
+        fileName: safeName,
+        fullPath,
+        sizeBytes: stat.size,
+        updatedAt: stat.mtimeMs
+      });
+    }
+    if (msiFiles.length === 0) return null;
+    msiFiles.sort((a, b) => b.updatedAt - a.updatedAt);
+    return msiFiles[0];
+  } catch (err) {
+    console.warn('[Desktop Release] Error leyendo carpeta de releases:', err.message);
+    return null;
+  }
+}
+
+app.get('/api/desktop-release', async (req, res) => {
+  const user = await verifyFirebaseBearerToken(req);
+  if (!user) {
+    return res.status(401).json({ success: false, error: 'Autenticación requerida.' });
+  }
+  const latest = await resolveLatestMsiRelease();
+  if (!latest) {
+    return res.json({ success: true, available: false });
+  }
+  res.json({
+    success: true,
+    available: true,
+    fileName: latest.fileName,
+    sizeBytes: latest.sizeBytes,
+    updatedAt: latest.updatedAt,
+    downloadUrl: '/api/desktop-release/download'
+  });
+});
+
+app.get('/api/desktop-release/download', async (req, res) => {
+  const user = await verifyFirebaseBearerToken(req);
+  if (!user) {
+    return res.status(401).json({ success: false, error: 'Autenticación requerida.' });
+  }
+  const latest = await resolveLatestMsiRelease();
+  if (!latest) {
+    return res.status(404).json({ success: false, error: 'No hay instalador .msi publicado todavía.' });
+  }
+  res.download(latest.fullPath, latest.fileName, (err) => {
+    if (err && !res.headersSent) {
+      console.error('[Desktop Release] Error enviando archivo .msi:', err.message);
+      res.status(500).json({ success: false, error: 'Error descargando el instalador.' });
+    }
   });
 });
 

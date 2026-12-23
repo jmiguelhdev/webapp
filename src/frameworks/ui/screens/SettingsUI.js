@@ -514,7 +514,10 @@ export function renderSettings(container, options) {
               </summary>
               <div class="sections-grid" style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.4rem; padding-top: 0.5rem; max-height: 150px; overflow-y: auto;">
                 ${SYSTEM_SECTIONS.map(s => {
-                  const hasView = (u.allowedViews && u.allowedViews.includes(s.id)) || (!u.allowedViews && defaultViewsForRole(u.role).includes(s.id));
+                  const hasCustomViews = Array.isArray(u.allowedViews) && u.allowedViews.length > 0;
+                  const hasView = hasCustomViews
+                    ? u.allowedViews.includes(s.id)
+                    : defaultViewsForRole(u.role).includes(s.id);
                   return `
                     <label style="display: flex; align-items: center; gap: 0.35rem; font-size: 0.75rem; color: var(--text-muted); cursor: pointer; user-select: none;">
                       <input type="checkbox" class="section-check" data-uid="${u.uid}" data-view="${s.id}" ${hasView ? 'checked' : ''} ${checkboxAttrs} style="cursor: pointer;">
@@ -1115,6 +1118,93 @@ export function renderSettings(container, options) {
   window.addEventListener('app:sync-failed', syncLogsListener);
 
   loadSyncLogs();
+
+  // Section: Instalador Desktop Windows (.msi) — solo usuarios autenticados
+  const sectionTitleDesktop = el('h3', {
+    text: '💻 Instalador Desktop Windows (.msi)',
+    classes: ['settings-section-title'],
+    style: 'margin: 2rem 0 1rem 0; font-size: 1.1rem; text-transform: uppercase; letter-spacing: 1px; color: var(--primary); font-weight: 700;'
+  });
+  wrapper.appendChild(sectionTitleDesktop);
+
+  const desktopCard = el('div', {
+    classes: ['glass-card', 'settings-card'],
+    style: 'padding: 1.5rem 2rem; border-radius: 20px; margin-bottom: 2rem; display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap;'
+  });
+  desktopCard.innerHTML = `
+    <div>
+      <h4 style="margin: 0 0 0.35rem 0; font-size: 1.05rem; font-weight: 600; color: var(--text-main);">Última versión de Fabrica POS</h4>
+      <p id="desktop-msi-status" style="margin: 0; font-size: 0.85rem; color: var(--text-muted);">Consultando disponibilidad del instalador...</p>
+    </div>
+    <button id="download-desktop-msi-btn" class="btn-primary" disabled style="padding: 0.65rem 1.25rem; margin: 0; font-size: 0.85rem; border-radius: 10px; font-weight: 600;">
+      ⬇️ Descargar .msi
+    </button>
+  `;
+  wrapper.appendChild(desktopCard);
+
+  const msiStatusEl = desktopCard.querySelector('#desktop-msi-status');
+  const msiBtn = desktopCard.querySelector('#download-desktop-msi-btn');
+  let latestMsiMeta = null;
+
+  (async () => {
+    try {
+      const token = options?.getAuthToken ? await options.getAuthToken() : null;
+      if (!token) {
+        msiStatusEl.textContent = 'Iniciá sesión para verificar y descargar el instalador.';
+        return;
+      }
+      const resp = await fetch('/api/desktop-release', {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      if (!resp.ok) {
+        msiStatusEl.textContent = 'No se pudo consultar el instalador en este servidor.';
+        return;
+      }
+      const data = await resp.json();
+      if (!data.available) {
+        msiStatusEl.textContent = 'Todavía no hay ningún instalador .msi publicado en data/releases/.';
+        return;
+      }
+      latestMsiMeta = data;
+      const sizeMb = (data.sizeBytes / (1024 * 1024)).toFixed(1);
+      const dateStr = new Date(data.updatedAt).toLocaleString('es-AR');
+      msiStatusEl.textContent = `${data.fileName} · ${sizeMb} MB · Actualizado: ${dateStr}`;
+      msiBtn.disabled = false;
+    } catch (e) {
+      console.warn('[SettingsUI] Error consultando /api/desktop-release:', e);
+      msiStatusEl.textContent = 'No se pudo verificar disponibilidad del instalador.';
+    }
+  })();
+
+  msiBtn.onclick = async () => {
+    if (!latestMsiMeta) return;
+    msiBtn.disabled = true;
+    msiBtn.textContent = 'Descargando...';
+    try {
+      const token = options?.getAuthToken ? await options.getAuthToken() : null;
+      if (!token) throw new Error('Sesión expirada. Volvé a iniciar sesión.');
+      const resp = await fetch(latestMsiMeta.downloadUrl || '/api/desktop-release/download', {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = latestMsiMeta.fileName || 'fabrica-latest.msi';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showMsg(`Descarga iniciada: ${latestMsiMeta.fileName}`);
+    } catch (e) {
+      console.error('[SettingsUI] Error descargando .msi:', e);
+      showMsg('Error al descargar el instalador: ' + e.message, true);
+    } finally {
+      msiBtn.textContent = '⬇️ Descargar .msi';
+      msiBtn.disabled = !latestMsiMeta;
+    }
+  };
 
   // Section: Zona de Peligro / Mantenimiento
   const sectionTitleDanger = el('h3', { 

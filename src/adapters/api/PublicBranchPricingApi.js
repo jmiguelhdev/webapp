@@ -88,9 +88,13 @@ export function filterUpcomingStops(schedule) {
 export async function syncServerPricingCache(branchesList) {
   if (!Array.isArray(branchesList) || branchesList.length === 0) return;
   try {
+    const { auth } = await import('../../firebase.js');
+    const token = auth?.currentUser ? await auth.currentUser.getIdToken() : null;
+    const headers = { 'Content-Type': 'application/json' };
+    if (token) headers.Authorization = `Bearer ${token}`;
     const res = await fetch('/api/public-pricing', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({ branches: branchesList })
     });
     const json = await res.json();
